@@ -1,0 +1,182 @@
+import { createHash, createHmac } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import type { AlcalenBatch16PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import { verifyHmacSignature } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  AlcalenDomainInvariantError,
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const ALLOWED_MCP_TOOLS = [
+  "configure_routing_form",
+  "assign_round_robin_pool",
+  "propose_mutual_slots",
+  "exec_reschedule_workflow",
+  "sync_booking_to_crm",
+] as const;
+
+const autonomousNlExecutionCreateSchema = z.object({
+  personaRole: z.enum(["revops_lead", "recruiting_coord", "consultant", "clinic_ops", "cs_vp"]),
+  naturalLanguageIntent: z.string().min(8).max(1200),
+  mcpTools: z.array(z.enum(ALLOWED_MCP_TOOLS)).min(1).max(5),
+  respectCalendarBusy: z.boolean().default(true),
+  noDoubleBookingLock: z.boolean().default(true),
+  maxReschedulesPerBooking: z.number().int().min(1).max(3).default(3),
+  currentRescheduleCount: z.number().int().min(0).default(0),
+  mutatesHumanMeetingsOrWeights: z.boolean().default(false),
+  hitlApproved: z.boolean().default(false),
+  idempotencyKey: z.string().min(4).optional(),
+  planNodes: z.array(z.string()).optional(),
+  planEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+});
+
+const autonomousNlExecutionUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: z.enum(["ACTIVE", "AWAITING_HITL", "EXECUTED", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
+  hitlApproved: z.boolean().optional(),
+});
+
+type AutonomousNlExecutionCreateInput = z.infer<typeof autonomousNlExecutionCreateSchema>;
+type AutonomousNlExecutionUpdateInput = z.infer<typeof autonomousNlExecutionUpdateSchema>;
+
+interface AutonomousNlExecutionPrismaDeps {
+  prisma: Pick<AlcalenBatch16PrismaClient, "alcalenAutonomousNlF80" | "alcalenUsageLedger">;
+  resolveAuth: (req: {
+    headers: Record<string, string | string[] | undefined>;
+    requestedTenantId?: string;
+    requiredRoles?: readonly AlcalenRole[];
+  }) => Promise<GuardDecision>;
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+interface AutonomousNlPlanEvaluation {
+  dedupedTools: string[];
+  hitlApprovalRequired: boolean;
+  executionState: "READY_TO_EXECUTE" | "AWAITING_HITL";
+  rollbackSnapshotDigest: string;
+  auditSignature: string;
+}
+
+function evaluateAutonomousNlExecution(
+  tenantId: string,
+  input: AutonomousNlExecutionCreateInput,
+  signingSecret: string
+): AutonomousNlPlanEvaluation {
+  if (!input.respectCalendarBusy || !input.noDoubleBookingLock) {
+    throw new AlcalenDomainInvariantError(
+      400,
+      "R38_GUARDRAIL_VIOLATION",
+      "R38 NL-intent caps require respectCalendarBusy=true and noDoubleBookingLock=true"
+    );
+  }
+  if (input.currentRescheduleCount > input.maxReschedulesPerBooking) {
+    throw new AlcalenDomainInvariantError(
+      400,
+      "MAX_RESCHEDULES_EXCEEDED",
+      `Reschedule count (${input.currentRescheduleCount}) exceeds cap (${input.maxReschedulesPerBooking})`
+    );
+  }
+
+  const dedupedTools = Array.from(new Set(input.mcpTools));
+  const hitlApprovalRequired =
+    input.mutatesHumanMeetingsOrWeights || dedupedTools.includes("assign_round_robin_pool");
+  const executionState = hitlApprovalRequired && !input.hitlApproved ? "AWAITING_HITL" : "READY_TO_EXECUTE";
+
+  const canonical = `${tenantId}|${input.personaRole}|${dedupedTools.join(",")}|${executionState}|${input.currentRescheduleCount}/${input.maxReschedulesPerBooking}`;
+  const rollbackSnapshotDigest = createHash("sha256").update(canonical).digest("hex");
+  const auditSignature = createHmac("sha256", signingSecret)
+    .update(`${tenantId}|${rollbackSnapshotDigest}`)
+    .digest("hex");
+
+  return {
+    dedupedTools,
+    hitlApprovalRequired,
+    executionState,
+    rollbackSnapshotDigest,
+    auditSignature,
+  };
+}
+
+function verifyAutonomousExecutionSignature(
+  tenantId: string,
+  rollbackSnapshotDigest: string,
+  signatureHex: string,
+  signingSecret: string
+): boolean {
+  return verifyHmacSignature(`${tenantId}|${rollbackSnapshotDigest}`, signatureHex, signingSecret);
+}
+
+function buildAutonomousNlPayload(
+  input: AutonomousNlExecutionCreateInput,
+  tenantId: string,
+  signingSecret: string,
+  degraded: boolean
+): Record<string, unknown> {
+  const evaluation = evaluateAutonomousNlExecution(tenantId, input, signingSecret);
+  return {
+    contractVersion: "internal.core.v1",
+    featureId: "R18-F80",
+    personaRole: input.personaRole,
+    naturalLanguageIntent: input.naturalLanguageIntent,
+    mcpTools: evaluation.dedupedTools,
+    respectCalendarBusy: input.respectCalendarBusy,
+    noDoubleBookingLock: input.noDoubleBookingLock,
+    maxReschedulesPerBooking: input.maxReschedulesPerBooking,
+    currentRescheduleCount: input.currentRescheduleCount,
+    hitlApprovalRequired: evaluation.hitlApprovalRequired,
+    hitlApproved: input.hitlApproved,
+    executionState: evaluation.executionState,
+    rollbackSnapshotDigest: evaluation.rollbackSnapshotDigest,
+    auditSignature: evaluation.auditSignature,
+    degradedFallback: degraded,
+  };
+}
+
+function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecutionPrismaDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    "R18-F80",
+    deps.prisma.alcalenAutonomousNlF80,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers({
+    featureId: "R18-F80",
+    eventType: "com.meridian.r18.autonomous_nl_ai_execution.v1",
+    routePath: "/api/v2/alcalen/autonomous-nl-execution",
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: autonomousNlExecutionCreateSchema,
+    updateSchema: autonomousNlExecutionUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: (input) =>
+      input.planNodes && input.planEdges ? { nodes: input.planNodes, edges: input.planEdges } : null,
+    computeDomainPayload: (input, actor, degraded) =>
+      buildAutonomousNlPayload(input, actor.tenantId, deps.signingSecret, degraded),
+  });
+}
+
+export {
+  ALLOWED_MCP_TOOLS,
+  autonomousNlExecutionCreateSchema,
+  autonomousNlExecutionUpdateSchema,
+  createAutonomousNlExecutionPrismaRouteHandlers,
+  evaluateAutonomousNlExecution,
+  verifyAutonomousExecutionSignature,
+};
+export type {
+  AutonomousNlExecutionCreateInput,
+  AutonomousNlExecutionPrismaDeps,
+  AutonomousNlExecutionUpdateInput,
+  AutonomousNlPlanEvaluation,
+};
