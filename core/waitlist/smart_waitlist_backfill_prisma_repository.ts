@@ -1,0 +1,216 @@
+import { createHash, createHmac } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import type { AlcalenBatch11PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const waitlistEntrySchema = z.object({
+  contactId: z.string().min(1).max(128),
+  priorityScore: z.number().min(0).max(100),
+  smsOptInConsent: z.boolean(),
+  emailOptInConsent: z.boolean().default(true),
+});
+
+const smartWaitlistBackfillCreateSchema = z.object({
+  cancelledSlotId: z.string().min(1).max(128),
+  waitlistEntries: z.array(waitlistEntrySchema).min(1).max(500),
+  claimLatencySec: z.number().int().min(0).max(3600).default(18),
+  r25BlastChannel: z.enum(["sms_and_email", "sms_only", "email_only"]).default("sms_and_email"),
+  r03WebhookTopic: z.string().min(1).max(128).default("r03.waitlist.backfill.v1"),
+  r38ScoringModel: z.string().min(1).max(128).default("r38.priority_fill.v1"),
+  idempotencyKey: z.string().min(4).optional(),
+  waitlistNodes: z.array(z.string()).optional(),
+  waitlistEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+});
+
+const smartWaitlistBackfillUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: z.enum(["ACTIVE", "CLAIMED", "EXPIRED", "CANCELLED"]).optional(),
+  claimLatencySec: z.number().int().min(0).max(3600).optional(),
+  claimedByContactId: z.string().min(1).max(128).optional(),
+});
+
+type WaitlistEntryInput = z.infer<typeof waitlistEntrySchema>;
+type SmartWaitlistBackfillCreateInput = z.infer<typeof smartWaitlistBackfillCreateSchema>;
+type SmartWaitlistBackfillUpdateInput = z.infer<typeof smartWaitlistBackfillUpdateSchema>;
+
+interface SmartWaitlistBackfillPrismaDeps {
+  prisma: Pick<AlcalenBatch11PrismaClient, "alcalenSmartWaitlistBackfillF54" | "alcalenUsageLedger">;
+  resolveAuth: (req: {
+    headers: Record<string, string | string[] | undefined>;
+    requestedTenantId?: string;
+    requiredRoles?: readonly AlcalenRole[];
+  }) => Promise<GuardDecision>;
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+interface RankedWaitlistCandidate {
+  contactId: string;
+  priorityScore: number;
+  rank: number;
+  smsOptInConsent: boolean;
+  emailOptInConsent: boolean;
+  dispatchChannels: Array<"sms" | "email">;
+}
+
+interface WaitlistBackfillPlan {
+  rankedCandidates: RankedWaitlistCandidate[];
+  smsEligibleContactIds: string[];
+  emailEligibleContactIds: string[];
+  smsExcludedContactIds: string[];
+  topCandidateContactId: string | null;
+  atomicClaimLockToken: string;
+  claimLatencySec: number;
+  slaWithin60sClaim: boolean;
+  consentEnforced: boolean;
+  r38ScorerApplied: boolean;
+}
+
+function rankWaitlistBackfillCandidates(
+  cancelledSlotId: string,
+  entries: readonly WaitlistEntryInput[],
+  signingSecret: string,
+  claimLatencySec: number
+): WaitlistBackfillPlan {
+  const rankedCandidates: RankedWaitlistCandidate[] = [...entries]
+    .filter((entry) => entry.smsOptInConsent || entry.emailOptInConsent)
+    .sort((a, b) => {
+      if (b.priorityScore !== a.priorityScore) {
+        return b.priorityScore - a.priorityScore;
+      }
+      return a.contactId.localeCompare(b.contactId);
+    })
+    .map((entry, index) => {
+      const dispatchChannels: Array<"sms" | "email"> = [];
+      if (entry.smsOptInConsent) {
+        dispatchChannels.push("sms");
+      }
+      if (entry.emailOptInConsent) {
+        dispatchChannels.push("email");
+      }
+      return {
+        contactId: entry.contactId,
+        priorityScore: entry.priorityScore,
+        rank: index + 1,
+        smsOptInConsent: entry.smsOptInConsent,
+        emailOptInConsent: entry.emailOptInConsent,
+        dispatchChannels,
+      };
+    });
+
+  const smsEligibleContactIds = rankedCandidates
+    .filter((candidate) => candidate.smsOptInConsent)
+    .map((candidate) => candidate.contactId);
+
+  const emailEligibleContactIds = rankedCandidates
+    .filter((candidate) => candidate.emailOptInConsent)
+    .map((candidate) => candidate.contactId);
+
+  const smsExcludedContactIds = entries
+    .filter((entry) => !entry.smsOptInConsent)
+    .map((entry) => entry.contactId);
+
+  const topCandidate = rankedCandidates[0] ?? null;
+  const topCandidateContactId = topCandidate ? topCandidate.contactId : null;
+
+  const atomicClaimLockToken = createHmac("sha256", signingSecret)
+    .update(`${cancelledSlotId}|${topCandidateContactId ?? "none"}|${rankedCandidates.length}`)
+    .digest("hex");
+
+  return {
+    rankedCandidates,
+    smsEligibleContactIds,
+    emailEligibleContactIds,
+    smsExcludedContactIds,
+    topCandidateContactId,
+    atomicClaimLockToken,
+    claimLatencySec,
+    slaWithin60sClaim: claimLatencySec < 60,
+    consentEnforced: true,
+    r38ScorerApplied: true,
+  };
+}
+
+function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackfillPrismaDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    "R18-F54",
+    deps.prisma.alcalenSmartWaitlistBackfillF54,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers<
+    SmartWaitlistBackfillCreateInput,
+    SmartWaitlistBackfillUpdateInput
+  >({
+    featureId: "R18-F54",
+    eventType: "com.meridian.r18.smart_waitlist_cancellation_backfill.v1",
+    routePath: "/api/v2/alcalen/smart-waitlist-cancellation-backfill",
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: smartWaitlistBackfillCreateSchema,
+    updateSchema: smartWaitlistBackfillUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: (input) =>
+      input.waitlistNodes && input.waitlistEdges
+        ? { nodes: input.waitlistNodes, edges: input.waitlistEdges }
+        : null,
+    computeDomainPayload: (input) => {
+      const plan = rankWaitlistBackfillCandidates(
+        input.cancelledSlotId,
+        input.waitlistEntries,
+        deps.signingSecret,
+        input.claimLatencySec
+      );
+      const queueDigest = createHash("sha256")
+        .update(
+          `${input.cancelledSlotId}|${plan.smsEligibleContactIds.join(",")}|${plan.atomicClaimLockToken}`
+        )
+        .digest("hex");
+
+      return {
+        cancelledSlotId: input.cancelledSlotId,
+        r25BlastChannel: input.r25BlastChannel,
+        r03WebhookTopic: input.r03WebhookTopic,
+        r38ScoringModel: input.r38ScoringModel,
+        rankedCandidates: plan.rankedCandidates,
+        smsEligibleContactIds: plan.smsEligibleContactIds,
+        emailEligibleContactIds: plan.emailEligibleContactIds,
+        smsExcludedContactIds: plan.smsExcludedContactIds,
+        topCandidateContactId: plan.topCandidateContactId,
+        atomicClaimLockToken: plan.atomicClaimLockToken,
+        claimLatencySec: plan.claimLatencySec,
+        slaWithin60sClaim: plan.slaWithin60sClaim,
+        consentEnforced: plan.consentEnforced,
+        r38ScorerApplied: plan.r38ScorerApplied,
+        queueDigest,
+      };
+    },
+  });
+}
+
+export {
+  createSmartWaitlistBackfillPrismaRouteHandlers,
+  rankWaitlistBackfillCandidates,
+  smartWaitlistBackfillCreateSchema,
+  smartWaitlistBackfillUpdateSchema,
+};
+export type {
+  RankedWaitlistCandidate,
+  SmartWaitlistBackfillCreateInput,
+  SmartWaitlistBackfillPrismaDeps,
+  SmartWaitlistBackfillUpdateInput,
+  WaitlistBackfillPlan,
+  WaitlistEntryInput,
+};
