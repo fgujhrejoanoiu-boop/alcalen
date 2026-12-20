@@ -1,0 +1,115 @@
+import { createHmac } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  type AlcalenRouteRuntimeConfig,
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const multiHostCreateSchema = z
+  .object({
+    panelName: z.string().min(2),
+    hostIds: z.array(z.string().min(1)).min(2),
+    quorumRequired: z.number().int().min(1),
+    lamportClock: z.number().int().min(0).default(0),
+    idempotencyKey: z.string().min(4).optional(),
+    dependencyNodes: z.array(z.string()).optional(),
+    dependencyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .superRefine((data, ctx) => {
+    const uniqueHostIds = new Set(data.hostIds);
+    if (uniqueHostIds.size !== data.hostIds.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["hostIds"],
+        message: "hostIds must not contain duplicate entries",
+      });
+    }
+  });
+
+const multiHostUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: z.enum(["ACTIVE", "LOCKED", "COMPLETED", "DEGRADED_FALLBACK"]).optional(),
+  lamportClock: z.number().int().min(0).optional(),
+});
+
+type MultiHostCreateInput = z.infer<typeof multiHostCreateSchema>;
+type MultiHostUpdateInput = z.infer<typeof multiHostUpdateSchema>;
+
+interface MultiHostRouteHandlerDeps {
+  prisma: Pick<AlcalenBatch1PrismaClient, "alcalenCoreF03State" | "alcalenUsageLedger">;
+  resolveAuth: AlcalenRouteRuntimeConfig<MultiHostCreateInput, MultiHostUpdateInput>["resolveAuth"];
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+function createMultiHostPrismaRouteHandlers(deps: MultiHostRouteHandlerDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    "R18-F03",
+    deps.prisma.alcalenCoreF03State,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers<MultiHostCreateInput, MultiHostUpdateInput>({
+    featureId: "R18-F03",
+    eventType: "com.meridian.r18.multi_host_collective_panel_booking.v1",
+    routePath: "/api/v2/alcalen/multi-host-collective-panel-booking",
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: multiHostCreateSchema,
+    updateSchema: multiHostUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: (input) => {
+      if (input.dependencyNodes && input.dependencyEdges) {
+        return {
+          nodes: input.dependencyNodes,
+          edges: input.dependencyEdges,
+        };
+      }
+      return null;
+    },
+    computeDomainPayload: (input, actor, degraded) => {
+      const uniqueHostIds = Array.from(new Set(input.hostIds));
+      const nextLamportClock = input.lamportClock + 1;
+      const quorumSatisfied = uniqueHostIds.length >= input.quorumRequired;
+      const snapshotDigest = createHmac("sha256", deps.signingSecret)
+        .update(
+          JSON.stringify({
+            tenantId: actor.tenantId,
+            actorId: actor.actorId,
+            panelName: input.panelName,
+            hostIds: uniqueHostIds,
+            quorumRequired: input.quorumRequired,
+            quorumSatisfied,
+            lamportClock: nextLamportClock,
+            degradedFallback: degraded,
+          }),
+          "utf8"
+        )
+        .digest("hex");
+
+      return {
+        panelName: input.panelName,
+        hostIds: uniqueHostIds,
+        quorumRequired: input.quorumRequired,
+        quorumSatisfied,
+        lamportClock: nextLamportClock,
+        actorId: actor.actorId,
+        snapshotDigest,
+        degradedFallback: degraded,
+      };
+    },
+  });
+}
+
+export { createMultiHostPrismaRouteHandlers, multiHostCreateSchema, multiHostUpdateSchema };
+export type { MultiHostCreateInput, MultiHostRouteHandlerDeps, MultiHostUpdateInput };
