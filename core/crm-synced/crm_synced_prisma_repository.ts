@@ -1,0 +1,125 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  DagEdge,
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  type AlcalenRouteRuntimeConfig,
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const crmLeadCreateSchema = z.object({
+  leadEmail: z.string().email(),
+  companyDomain: z.string().min(2),
+  crmProvider: z.enum(["salesforce", "hubspot", "pipedrive", "attio"]),
+  annualContractValueUsd: z.number().min(0),
+  idempotencyKey: z.string().min(4).optional(),
+  routingNodes: z.array(z.string()).optional(),
+  routingEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+});
+
+const crmLeadUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: z.enum(["ACTIVE", "QUALIFIED", "DISQUALIFIED", "DEGRADED_FALLBACK"]).optional(),
+  qualificationTier: z.enum(["ENTERPRISE", "MID_MARKET", "SMB"]).optional(),
+});
+
+type CrmLeadCreateInput = z.infer<typeof crmLeadCreateSchema>;
+type CrmLeadUpdateInput = z.infer<typeof crmLeadUpdateSchema>;
+type QualificationTier = "ENTERPRISE" | "MID_MARKET" | "SMB";
+
+interface CrmSyncedPrismaHandlerDeps {
+  prisma: Pick<AlcalenBatch1PrismaClient, "alcalenCoreF02State" | "alcalenUsageLedger">;
+  resolveAuth: AlcalenRouteRuntimeConfig<CrmLeadCreateInput, CrmLeadUpdateInput>["resolveAuth"];
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+function computeQualificationTier(annualContractValueUsd: number): QualificationTier {
+  if (annualContractValueUsd >= 50000) {
+    return "ENTERPRISE";
+  }
+  if (annualContractValueUsd >= 10000) {
+    return "MID_MARKET";
+  }
+  return "SMB";
+}
+
+function computeLeadSha256Hash(
+  tenantId: string,
+  leadEmail: string,
+  companyDomain: string,
+  crmProvider: CrmLeadCreateInput["crmProvider"]
+): string {
+  const canonical = `${tenantId}:${leadEmail.trim().toLowerCase()}:${companyDomain.trim().toLowerCase()}:${crmProvider}`;
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+function extractRoutingDag(input: CrmLeadCreateInput): { nodes: string[]; edges: DagEdge[] } | null {
+  if (input.routingNodes && input.routingEdges) {
+    return {
+      nodes: input.routingNodes,
+      edges: input.routingEdges,
+    };
+  }
+  return null;
+}
+
+function createCrmSyncedPrismaRouteHandlers(deps: CrmSyncedPrismaHandlerDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    "R18-F02",
+    deps.prisma.alcalenCoreF02State,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers<CrmLeadCreateInput, CrmLeadUpdateInput>({
+    featureId: "R18-F02",
+    eventType: "com.meridian.r18.crm_synced_instant_lead_qualification.v1",
+    routePath: "/api/v2/alcalen/crm-synced-instant-lead-qualification",
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: crmLeadCreateSchema,
+    updateSchema: crmLeadUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: extractRoutingDag,
+    computeDomainPayload: (input, actor, degraded) => {
+      const qualificationTier = computeQualificationTier(input.annualContractValueUsd);
+      const leadHash = computeLeadSha256Hash(
+        actor.tenantId,
+        input.leadEmail,
+        input.companyDomain,
+        input.crmProvider
+      );
+
+      return {
+        leadEmail: input.leadEmail,
+        companyDomain: input.companyDomain,
+        crmProvider: input.crmProvider,
+        annualContractValueUsd: input.annualContractValueUsd,
+        qualificationTier,
+        leadHash,
+        qualifiedByActorId: actor.actorId,
+        degradedFallback: degraded,
+        ...(input.routingNodes ? { routingNodes: input.routingNodes } : {}),
+        ...(input.routingEdges ? { routingEdges: input.routingEdges } : {}),
+      };
+    },
+  });
+}
+
+export {
+  computeLeadSha256Hash,
+  computeQualificationTier,
+  createCrmSyncedPrismaRouteHandlers,
+  crmLeadCreateSchema,
+  crmLeadUpdateSchema,
+};
+export type { CrmLeadCreateInput, CrmLeadUpdateInput, CrmSyncedPrismaHandlerDeps, QualificationTier };
