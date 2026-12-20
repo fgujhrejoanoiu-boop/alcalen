@@ -1,0 +1,219 @@
+import { createHash, createHmac } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import type { AlcalenBatch12PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const recurringPackageCreditCreateSchema = z.object({
+  packageId: z.string().min(1).max(128),
+  clientId: z.string().min(1).max(128),
+  totalCredits: z.number().int().min(1).max(10_000),
+  redeemedCredits: z.number().int().min(0).max(10_000).default(0),
+  requestedSessions: z.number().int().min(1).max(1_000),
+  rrule: z.string().min(5).max(256),
+  ianaTimezone: z.string().min(1).max(64).default("UTC"),
+  expiresAtIso: z.string().datetime().optional(),
+  r20InvoiceRef: z.string().min(1).max(128).default("r20_inv_default"),
+  r26ContactId: z.string().min(1).max(64).default("r26_contact_default"),
+  idempotencyKey: z.string().min(4).optional(),
+  seriesNodes: z.array(z.string()).optional(),
+  seriesEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+});
+
+const recurringPackageCreditUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: z.enum(["ACTIVE", "EXHAUSTED", "REFUNDED", "EXPIRED", "BLOCKED_OVER_REDEMPTION"]).optional(),
+  redeemedCredits: z.number().int().min(0).max(10_000).optional(),
+  requestedSessions: z.number().int().min(1).max(1_000).optional(),
+  expiresAtIso: z.string().datetime().optional(),
+});
+
+type RecurringPackageCreditCreateInput = z.infer<typeof recurringPackageCreditCreateSchema>;
+type RecurringPackageCreditUpdateInput = z.infer<typeof recurringPackageCreditUpdateSchema>;
+
+interface RecurringPackageCreditPrismaDeps {
+  prisma: Pick<AlcalenBatch12PrismaClient, "alcalenRecurringPackageCreditF57" | "alcalenUsageLedger">;
+  resolveAuth: (req: {
+    headers: Record<string, string | string[] | undefined>;
+    requestedTenantId?: string;
+    requiredRoles?: readonly AlcalenRole[];
+  }) => Promise<GuardDecision>;
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+interface PackageCreditLedgerEvaluation {
+  remainingCredits: number;
+  projectedRemainingCredits: number;
+  overRedemptionBlocked: boolean;
+  overRedeemedCount: number;
+  packageExpired: boolean;
+  ianaAnchorRuleApplied: boolean;
+  anchoredTimezone: string;
+  ledgerAction: "REDEEM_SERIES_SESSIONS" | "BLOCK_OVER_REDEMPTION" | "BLOCK_EXPIRED_PACKAGE";
+}
+
+function isPackageExpired(expiresAtIso: string | undefined, referenceNowMs: number): boolean {
+  if (!expiresAtIso) {
+    return false;
+  }
+  const expiresMs = Date.parse(expiresAtIso);
+  if (Number.isNaN(expiresMs)) {
+    return false;
+  }
+  return expiresMs <= referenceNowMs;
+}
+
+function evaluatePackageCreditLedger(input: {
+  totalCredits: number;
+  redeemedCredits: number;
+  requestedSessions: number;
+  rrule: string;
+  ianaTimezone: string;
+  expiresAtIso?: string;
+  nowMs?: number;
+}): PackageCreditLedgerEvaluation {
+  const referenceNowMs = input.nowMs ?? Date.now();
+  const remainingCredits = Math.max(0, input.totalCredits - input.redeemedCredits);
+  const overRedemptionBlocked = input.redeemedCredits + input.requestedSessions > input.totalCredits;
+  const packageExpired = isPackageExpired(input.expiresAtIso, referenceNowMs);
+  const anchoredTimezone = input.ianaTimezone.trim() || "UTC";
+  const ianaAnchorRuleApplied = anchoredTimezone.length > 0 && input.rrule.trim().length > 0;
+
+  if (packageExpired) {
+    return {
+      remainingCredits,
+      projectedRemainingCredits: remainingCredits,
+      overRedemptionBlocked,
+      overRedeemedCount: 0,
+      packageExpired: true,
+      ianaAnchorRuleApplied,
+      anchoredTimezone,
+      ledgerAction: "BLOCK_EXPIRED_PACKAGE",
+    };
+  }
+
+  if (overRedemptionBlocked) {
+    return {
+      remainingCredits,
+      projectedRemainingCredits: remainingCredits,
+      overRedemptionBlocked: true,
+      overRedeemedCount: 0,
+      packageExpired: false,
+      ianaAnchorRuleApplied,
+      anchoredTimezone,
+      ledgerAction: "BLOCK_OVER_REDEMPTION",
+    };
+  }
+
+  const projectedRemainingCredits = Math.max(
+    0,
+    input.totalCredits - (input.redeemedCredits + input.requestedSessions)
+  );
+
+  return {
+    remainingCredits,
+    projectedRemainingCredits,
+    overRedemptionBlocked: false,
+    overRedeemedCount: 0,
+    packageExpired: false,
+    ianaAnchorRuleApplied,
+    anchoredTimezone,
+    ledgerAction: "REDEEM_SERIES_SESSIONS",
+  };
+}
+
+function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageCreditPrismaDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    "R18-F57",
+    deps.prisma.alcalenRecurringPackageCreditF57,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers<
+    RecurringPackageCreditCreateInput,
+    RecurringPackageCreditUpdateInput
+  >({
+    featureId: "R18-F57",
+    eventType: "com.meridian.r18.recurring_series_package_credits.v1",
+    routePath: "/api/v2/alcalen/recurring-series-package-credits",
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: recurringPackageCreditCreateSchema,
+    updateSchema: recurringPackageCreditUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: (input) =>
+      input.seriesNodes && input.seriesEdges ? { nodes: input.seriesNodes, edges: input.seriesEdges } : null,
+    computeDomainPayload: (input, actor) => {
+      const evaluation = evaluatePackageCreditLedger({
+        totalCredits: input.totalCredits,
+        redeemedCredits: input.redeemedCredits,
+        requestedSessions: input.requestedSessions,
+        rrule: input.rrule,
+        ianaTimezone: input.ianaTimezone,
+        expiresAtIso: input.expiresAtIso,
+      });
+      const expiresMarker = input.expiresAtIso ?? "NO_EXPIRY";
+      const canonical = [
+        actor.tenantId,
+        input.packageId,
+        input.clientId,
+        String(input.totalCredits),
+        String(input.redeemedCredits),
+        String(input.requestedSessions),
+        input.rrule,
+        evaluation.anchoredTimezone,
+        expiresMarker,
+        evaluation.ledgerAction,
+      ].join("|");
+      const auditDigest = createHash("sha256").update(canonical).digest("hex");
+      const ledgerAttestation = createHmac("sha256", deps.signingSecret).update(canonical).digest("hex");
+
+      return {
+        packageId: input.packageId,
+        clientId: input.clientId,
+        totalCredits: input.totalCredits,
+        redeemedCredits: input.redeemedCredits,
+        requestedSessions: input.requestedSessions,
+        rrule: input.rrule,
+        ianaTimezone: evaluation.anchoredTimezone,
+        expiresAtIso: input.expiresAtIso ?? null,
+        r20InvoiceRef: input.r20InvoiceRef,
+        r26ContactId: input.r26ContactId,
+        remainingCredits: evaluation.remainingCredits,
+        projectedRemainingCredits: evaluation.projectedRemainingCredits,
+        overRedemptionBlocked: evaluation.overRedemptionBlocked,
+        overRedeemedCount: evaluation.overRedeemedCount,
+        packageExpired: evaluation.packageExpired,
+        ianaAnchorRuleApplied: evaluation.ianaAnchorRuleApplied,
+        ledgerAction: evaluation.ledgerAction,
+        auditDigest,
+        ledgerAttestation,
+      };
+    },
+  });
+}
+
+export {
+  createRecurringPackageCreditPrismaRouteHandlers,
+  evaluatePackageCreditLedger,
+  recurringPackageCreditCreateSchema,
+  recurringPackageCreditUpdateSchema,
+};
+export type {
+  PackageCreditLedgerEvaluation,
+  RecurringPackageCreditCreateInput,
+  RecurringPackageCreditPrismaDeps,
+  RecurringPackageCreditUpdateInput,
+};
