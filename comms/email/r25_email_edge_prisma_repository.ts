@@ -1,0 +1,242 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import type { AlcalenBatch6PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import {
+  hmacSha256Hex,
+  type TenantCircuitBreaker,
+  type TenantTokenBucketLimiter,
+  verifyHmacSignature,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import {
+  createAlcalenFeatureRouteHandlers,
+  PrismaAlcalenStateRepository,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+
+const FEATURE_ID = "R18-F26";
+const EVENT_TYPE = "com.meridian.r18.r25_branded_email_edge_inbound_reply_pipe.v1";
+const ROUTE_PATH = "/api/v2/alcalen/r25-branded-email-edge-inbound-reply-pipe";
+const CONTRACT_VERSION = "contracts.download.rpc.v1";
+const SLA_TARGET_ENQUEUE_MS = 120;
+
+const mtaStsModeSchema = z.enum(["enforce", "testing", "none"]);
+const r25EmailEdgeStatusSchema = z.enum(["ACTIVE", "BOUNCED", "DELIVERED", "DEGRADED_FALLBACK"]);
+
+function sanitizeEmailSubject(subject: string): string {
+  return subject.replace(/[\r\n]+/g, " ").trim();
+}
+
+const r25EmailEdgeCreateSchema = z.object({
+  brandDomain: z.string().min(3),
+  threadId: z.string().min(2),
+  fromAddress: z.string().email(),
+  toAddress: z.string().email(),
+  subject: z.string().min(1).transform(sanitizeEmailSubject),
+  dkimSelector: z.string().min(1).default("alcalen-s1"),
+  mtaStsMode: mtaStsModeSchema.default("enforce"),
+  enqueueLatencyMs: z.number().min(0),
+  idempotencyKey: z.string().min(4).optional(),
+  relayNodes: z.array(z.string()).optional(),
+  relayEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+});
+
+const r25EmailEdgeUpdateSchema = z.object({
+  id: z.string().min(1),
+  expectedVersion: z.number().int().min(1),
+  status: r25EmailEdgeStatusSchema.optional(),
+  enqueueLatencyMs: z.number().min(0).optional(),
+});
+
+type MtaStsMode = z.infer<typeof mtaStsModeSchema>;
+type R25EmailEdgeStatus = z.infer<typeof r25EmailEdgeStatusSchema>;
+type R25EmailEdgeCreateInput = z.infer<typeof r25EmailEdgeCreateSchema>;
+type R25EmailEdgeUpdateInput = z.infer<typeof r25EmailEdgeUpdateSchema>;
+
+interface InboundReplyTokenResult {
+  threadId: string;
+  brandDomain: string;
+  hmacSignature: string;
+  replyToAddress: string;
+}
+
+interface R25EmailEdgePrismaDeps {
+  prisma: Pick<AlcalenBatch6PrismaClient, "alcalenCommsDeliveryLogF26" | "alcalenUsageLedger">;
+  resolveAuth: (req: {
+    headers: Record<string, string | string[] | undefined>;
+    requestedTenantId?: string;
+    requiredRoles?: readonly AlcalenRole[];
+  }) => Promise<GuardDecision>;
+  signingSecret: string;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+}
+
+function signInboundReplyToken(params: {
+  tenantId: string;
+  threadId: string;
+  brandDomain: string;
+  signingSecret: string;
+}): InboundReplyTokenResult {
+  const canonical = `${params.tenantId}:${params.threadId}:${params.brandDomain}`;
+  const hmacSignature = hmacSha256Hex(canonical, params.signingSecret).slice(0, 24);
+  const replyToAddress = `reply+${params.threadId}.${hmacSignature}@${params.brandDomain}`;
+  return {
+    threadId: params.threadId,
+    brandDomain: params.brandDomain,
+    hmacSignature,
+    replyToAddress,
+  };
+}
+
+function verifyInboundReplyToken(params: {
+  tenantId: string;
+  threadId: string;
+  brandDomain: string;
+  hmacSignature: string;
+  signingSecret: string;
+}): boolean {
+  const canonical = `${params.tenantId}:${params.threadId}:${params.brandDomain}`;
+  const normalized = params.hmacSignature.trim().toLowerCase();
+  if (normalized.length === 24) {
+    const expectedFull = hmacSha256Hex(canonical, params.signingSecret);
+    return verifyHmacSignature(canonical, normalized + expectedFull.slice(24), params.signingSecret);
+  }
+  return verifyHmacSignature(canonical, normalized, params.signingSecret);
+}
+
+function computeDkimHeaderDigest(params: {
+  dkimSelector: string;
+  brandDomain: string;
+  fromAddress: string;
+  toAddress: string;
+  subject: string;
+  signingSecret: string;
+}): { canonicalHeaderDigest: string; dkimSignature: string } {
+  const sanitizedSubject = sanitizeEmailSubject(params.subject);
+  const canonicalHeaders = [
+    `from:${params.fromAddress.toLowerCase()}`,
+    `to:${params.toAddress.toLowerCase()}`,
+    `subject:${sanitizedSubject}`,
+    `d:${params.brandDomain.toLowerCase()}`,
+    `s:${params.dkimSelector}`,
+  ].join("\n");
+  const canonicalHeaderDigest = createHash("sha256").update(canonicalHeaders, "utf8").digest("hex");
+  const dkimSignature = hmacSha256Hex(
+    `${params.dkimSelector}:${params.brandDomain}:${canonicalHeaderDigest}`,
+    params.signingSecret
+  );
+  return { canonicalHeaderDigest, dkimSignature };
+}
+
+function resolveMtaStsTlsPolicy(mode: MtaStsMode): {
+  mode: MtaStsMode;
+  tlsEnforced: boolean;
+  reportOnly: boolean;
+  policyVersion: string;
+} {
+  if (mode === "enforce") {
+    return { mode, tlsEnforced: true, reportOnly: false, policyVersion: "STSv1" };
+  }
+  if (mode === "testing") {
+    return { mode, tlsEnforced: false, reportOnly: true, policyVersion: "STSv1" };
+  }
+  return { mode, tlsEnforced: false, reportOnly: false, policyVersion: "STSv1" };
+}
+
+function buildR25EmailEdgeManifest(
+  input: R25EmailEdgeCreateInput,
+  tenantId: string,
+  signingSecret: string,
+  degraded: boolean
+): Record<string, unknown> {
+  const sanitizedSubject = sanitizeEmailSubject(input.subject);
+  const inboundReply = signInboundReplyToken({
+    tenantId,
+    threadId: input.threadId,
+    brandDomain: input.brandDomain,
+    signingSecret,
+  });
+  const dkim = computeDkimHeaderDigest({
+    dkimSelector: input.dkimSelector,
+    brandDomain: input.brandDomain,
+    fromAddress: input.fromAddress,
+    toAddress: input.toAddress,
+    subject: sanitizedSubject,
+    signingSecret,
+  });
+  const mtaSts = resolveMtaStsTlsPolicy(input.mtaStsMode);
+  const slaCompliant = input.enqueueLatencyMs < SLA_TARGET_ENQUEUE_MS;
+
+  return {
+    featureId: FEATURE_ID,
+    contractVersion: CONTRACT_VERSION,
+    brandDomain: input.brandDomain,
+    threadId: input.threadId,
+    fromAddress: input.fromAddress,
+    toAddress: input.toAddress,
+    subject: sanitizedSubject,
+    dkim: {
+      selector: input.dkimSelector,
+      algorithm: "hmac-sha256",
+      canonicalHeaderDigest: dkim.canonicalHeaderDigest,
+      signature: dkim.dkimSignature,
+    },
+    mtaSts,
+    inboundReplyToken: inboundReply.replyToAddress,
+    inboundReplyHmac: inboundReply.hmacSignature,
+    enqueueLatencyMs: input.enqueueLatencyMs,
+    slaTargetEnqueueMs: SLA_TARGET_ENQUEUE_MS,
+    slaCompliant,
+    degradedFallback: degraded,
+  };
+}
+
+function createR25EmailEdgePrismaRouteHandlers(deps: R25EmailEdgePrismaDeps) {
+  const repository = new PrismaAlcalenStateRepository(
+    FEATURE_ID,
+    deps.prisma.alcalenCommsDeliveryLogF26,
+    deps.prisma.alcalenUsageLedger
+  );
+
+  return createAlcalenFeatureRouteHandlers<R25EmailEdgeCreateInput, R25EmailEdgeUpdateInput>({
+    featureId: FEATURE_ID,
+    eventType: EVENT_TYPE,
+    routePath: ROUTE_PATH,
+    repository,
+    resolveAuth: deps.resolveAuth,
+    signingSecret: deps.signingSecret,
+    createSchema: r25EmailEdgeCreateSchema,
+    updateSchema: r25EmailEdgeUpdateSchema,
+    circuitBreaker: deps.circuitBreaker,
+    rateLimiter: deps.rateLimiter,
+    extractDag: (input) =>
+      input.relayNodes && input.relayEdges ? { nodes: input.relayNodes, edges: input.relayEdges } : null,
+    computeDomainPayload: (input, actor, degraded) =>
+      buildR25EmailEdgeManifest(input, actor.tenantId, deps.signingSecret, degraded),
+  });
+}
+
+export {
+  buildR25EmailEdgeManifest,
+  CONTRACT_VERSION,
+  createR25EmailEdgePrismaRouteHandlers,
+  EVENT_TYPE,
+  FEATURE_ID,
+  mtaStsModeSchema,
+  r25EmailEdgeCreateSchema,
+  r25EmailEdgeStatusSchema,
+  r25EmailEdgeUpdateSchema,
+  resolveMtaStsTlsPolicy,
+  ROUTE_PATH,
+  signInboundReplyToken,
+  SLA_TARGET_ENQUEUE_MS,
+  verifyInboundReplyToken,
+};
+export type {
+  InboundReplyTokenResult,
+  MtaStsMode,
+  R25EmailEdgeCreateInput,
+  R25EmailEdgePrismaDeps,
+  R25EmailEdgeStatus,
+  R25EmailEdgeUpdateInput,
+};
