@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/full-i18n-rtl-regional-compliance-pack/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/i18n-compliance/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F33",
   ["full-i18n-rtl-regional-compliance-pack", primary],
   ["i18n-compliance", alias],
@@ -24,5 +25,15 @@ verifyFeatureRoutes(
       [{ locale: "fa_bad" }, 400],
       [{ icuMessages: { help: "   " } }, 400],
     ],
+  },
+  {
+    "rebinds bundle size and locks archived translations": async ({ create, patch }) => {
+      const row = await create();
+      const next = await patch(row, { status: "ARCHIVED", gzippedBundleKb: 15 });
+      const value = JSON.parse(next.payloadJson);
+      expect(value.slaCompliant).toBe(false);
+      expect(value.bundleChecksum).not.toBe(JSON.parse(row.payloadJson).bundleChecksum);
+      await patch(next, { status: "PUBLISHED" }, 409);
+    },
   }
 );

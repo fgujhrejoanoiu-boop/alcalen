@@ -132,7 +132,28 @@ function buildI18nCompliancePayload(
 }
 
 function createI18nCompliancePrismaRouteHandlers(deps: I18nCompliancePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ARCHIVED") return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      const data = i18nComplianceCreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!data.success) return conflict;
+      const payload = buildI18nCompliancePayload(
+        data.data,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     I18N_COMPLIANCE_FEATURE_ID,
     deps.prisma.alcalenI18nOverrideBundleF33,
     deps.prisma.alcalenUsageLedger
