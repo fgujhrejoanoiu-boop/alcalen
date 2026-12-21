@@ -22,11 +22,23 @@ const postMeetingOutcomeCreateSchema = z.object({
   bookingId: z.string().min(3),
   r10RecapId: z.string().min(3),
   r26DealId: z.string().min(3),
-  r04TranscriptAvailable: z.boolean().default(true),
+  r04TranscriptAvailable: z.boolean().default(false),
   recordingConsentVerified: z.boolean(),
   autoDispositionTag: z.enum(AUTO_DISPOSITION_TAGS),
   autoLoggedRatePct: z.number().min(0).max(100).default(85),
-  crmWebhookUrl: z.string().url().optional(),
+  crmWebhookUrl: z
+    .string()
+    .url()
+    .max(2048)
+    .refine((v) => {
+      try {
+        const u = new URL(v);
+        return !u.search && !u.hash && !u.username && !u.password;
+      } catch {
+        return false;
+      }
+    }, "Invalid CRM destination")
+    .optional(),
   idempotencyKey: z.string().min(4).optional(),
   outcomeNodes: z.array(z.string()).optional(),
   outcomeEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -134,7 +146,8 @@ function buildOutcomeCapturePayload(
     autoDispositionTag: input.autoDispositionTag,
     autoLoggedRatePct: input.autoLoggedRatePct,
     crmWebhookUrl: input.crmWebhookUrl ?? null,
-    fallbackEmailTriggered: evaluation.fallbackEmailTriggered,
+    fallbackEmailRequired: evaluation.fallbackEmailTriggered,
+    fallbackEmailTriggered: false,
     autoLogSlaMet: evaluation.autoLogSlaMet,
     outcomeDigest: evaluation.outcomeDigest,
     webhookSignature: evaluation.webhookSignature,

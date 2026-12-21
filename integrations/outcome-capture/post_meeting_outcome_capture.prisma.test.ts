@@ -315,7 +315,8 @@ describe("R18-F77 Post-Meeting R10/R04 Outcome Capture Prisma Route", () => {
     expect(fallbackRes.status).toBe(201);
     const fallbackCreated = (await fallbackRes.json()) as { data: AlcalenStateRow };
     const fallbackPayload = JSON.parse(fallbackCreated.data.payloadJson) as Record<string, unknown>;
-    expect(fallbackPayload.fallbackEmailTriggered).toBe(true);
+    expect(fallbackPayload.fallbackEmailRequired).toBe(true);
+    expect(fallbackPayload.fallbackEmailTriggered).toBe(false);
     expect(fallbackPayload.autoLogSlaMet).toBe(false);
 
     const cycleRes = await handlers.POST(
