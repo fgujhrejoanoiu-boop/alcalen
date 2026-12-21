@@ -13,9 +13,9 @@
   "scripts": {
     "embed-dev": "yarn workspace @calcom/embed-core dev",
     "embed-web-start": "yarn workspace @calcom/web start",
-    "__build": "yarn tailwind && vite build && tsc --emitDeclarationOnly --declarationDir dist && npx shx cp -r ../../../apps/web/public/embed ./dist/",
+    "__build": "yarn tailwind && vite build && tsc --emitDeclarationOnly --declarationDir dist && node -e \"require('node:fs').cpSync('../../../apps/web/public/embed', 'dist/embed', {recursive: true})\"",
     "__dev": "yarn tailwind && vite build --mode development",
-    "build": "npx rimraf dist && NEXT_PUBLIC_EMBED_FINGER_PRINT=$(git rev-parse --short HEAD) NEXT_PUBLIC_EMBED_VERSION=$(node -p 'require(\"./package.json\").version') yarn __build",
+    "build": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && NEXT_PUBLIC_EMBED_FINGER_PRINT=$(git rev-parse --short HEAD) NEXT_PUBLIC_EMBED_VERSION=$(node -p 'require(\"./package.json\").version') yarn __build",
     "build-preview": "PREVIEW_BUILD=1 yarn __build ",
     "vite": "vite",
     "tailwind": "tailwindcss --input ./src/styles.css --output ./src/tailwind.generated.css",
@@ -51,7 +51,7 @@
     "postcss": "8.5.6",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
-    "vite": "6.4.1",
+    "vite": "6.4.6",
     "vite-plugin-environment": "1.1.3"
   }
 }

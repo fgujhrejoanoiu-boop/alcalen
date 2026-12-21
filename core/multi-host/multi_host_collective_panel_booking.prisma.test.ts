@@ -532,6 +532,7 @@ describe("R18-F03 Multi-Host Collective & Panel Booking Prisma Route Handlers", 
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          origin: new URL(ROUTE_URL).origin,
           cookie: `alcalen.session-token=${VALID_SESSION_TOKEN}`,
           "x-tenant-id": "team-101",
         },
@@ -705,4 +706,17 @@ describe("R18-F03 Multi-Host Collective & Panel Booking Prisma Route Handlers", 
     );
     expect(otherTenantRes.status).toBe(200);
   });
+});
+
+it("rejects a session write without Origin before accepting its payload", async () => {
+  const { handlers } = createHarness();
+  const response = await handlers.POST(
+    new Request(ROUTE_URL, {
+      method: "POST",
+      headers: { cookie: `alcalen.session-token=${VALID_SESSION_TOKEN}` },
+      body: "{}",
+    })
+  );
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("INVALID_ORIGIN");
 });
