@@ -32,7 +32,7 @@ const platformIntegrationCreateSchema = z.object({
 const platformIntegrationUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "BOUND", "STANDALONE_FALLBACK", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "STANDALONE_FALLBACK", "DEGRADED_FALLBACK"]).optional(),
   sdkHopOverheadMs: z.number().min(0).max(500).optional(),
 });
 
@@ -66,7 +66,32 @@ function evaluatePlatformIntegrationSla(
 }
 
 function createPlatformIntegrationPrismaRouteHandlers(deps: PlatformIntegrationPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      const sla = evaluatePlatformIntegrationSla(
+        params.payload.sdkHopOverheadMs ?? prior.sdkHopOverheadMs,
+        prior.fallbackSwitchoverMs,
+        prior.standaloneFallbackReady
+      );
+      const fallback = params.status === "STANDALONE_FALLBACK" || params.status === "DEGRADED_FALLBACK";
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          ...sla,
+          ...(fallback ? { bindingDigest: null, zedTokenAttestation: null } : {}),
+        },
+      });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F40",
     deps.prisma.alcalenPlatformIntegrationBindingF40,
     deps.prisma.alcalenUsageLedger

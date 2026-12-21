@@ -235,7 +235,7 @@ describe("R18-F40 Final Platform Integration (P1 Meridian Revenue OS) Prisma Rou
       new Request("https://alcalen.test/api/v2/alcalen/platform-integration", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "BOUND" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
