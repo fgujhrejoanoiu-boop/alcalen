@@ -292,7 +292,7 @@ describe("R18-F29 R02 Multilingual TTS & R10 Voice Command Mode Prisma Route Sui
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { ...bearer("tenant-voice-1", ["operator"]), "content-type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "COMPLETED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ACTIVE" }),
       })
     );
     expect(conflictRes.status).toBe(409);
@@ -304,7 +304,7 @@ describe("R18-F29 R02 Multilingual TTS & R10 Voice Command Mode Prisma Route Sui
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "STREAMING",
+          status: "ACTIVE",
           ttfaMs: 132,
         }),
       })

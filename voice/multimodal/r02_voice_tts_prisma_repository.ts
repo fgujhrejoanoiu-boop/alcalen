@@ -47,7 +47,7 @@ const r02VoiceTtsCreateSchema = z
 const r02VoiceTtsUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "STREAMING", "COMPLETED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   ttfaMs: z.number().min(0).max(30000).optional(),
 });
 
@@ -161,7 +161,24 @@ function buildVoiceTtsSessionPayload(
 }
 
 function createR02VoiceTtsPrismaRouteHandlers(deps: R02VoiceTtsPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const measurement = params.payload.ttfaMs;
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 220 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     VOICE_TTS_FEATURE_ID,
     deps.prisma.alcalenAudioMediaSessionF29,
     deps.prisma.alcalenUsageLedger

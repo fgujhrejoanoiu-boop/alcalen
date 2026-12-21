@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/r02-multilingual-tts-r10-voice-command-mode/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/voice-tts/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F29",
   ["r02-multilingual-tts-r10-voice-command-mode", primary],
   ["voice-tts", alias],
@@ -29,5 +30,16 @@ verifyFeatureRoutes(
       [{ locale: "en_bad" }, 400],
       [{ frameDurationMs: 17 }, 400],
     ],
+  },
+  {
+    "recomputes ttfaMs compliance without accepting unauthorized outcomes": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "COMPLETED" }, 400);
+      await patch(row, { status: "STREAMING" }, 400);
+      const passing = await patch(row, { ttfaMs: 219 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+      const breached = await patch(passing, { ttfaMs: 220 });
+      expect(JSON.parse(breached.payloadJson).slaCompliant).toBe(false);
+    },
   }
 );
