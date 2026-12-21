@@ -25,11 +25,16 @@ const SLA_MAX_LATENCY_MS = 2000;
 const preMeetingAiDossierCreateSchema = z.object({
   bookingId: z.string().min(2).max(128),
   hostUserId: z.string().min(2).max(128),
-  accountDomain: z.string().min(3).max(255),
+  accountDomain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
   r26BriefTemplateId: z.string().min(2).max(128).default("r26_exec_brief_v1"),
-  enrichmentSources: z.array(z.enum(ENRICHMENT_SOURCE_VALUES)).min(1),
+  enrichmentSources: z.array(z.enum(ENRICHMENT_SOURCE_VALUES)).min(1).max(20),
   leadTimeMinutes: z.number().int().min(5).max(1440).default(30),
-  dlpRedactionEnabled: z.boolean().default(true),
+  dlpRedactionEnabled: z.literal(true).default(true),
   generationLatencyMs: z.number().min(0).default(420),
   idempotencyKey: z.string().min(4).optional(),
   pipelineNodes: z.array(z.string()).optional(),
@@ -84,7 +89,7 @@ function compilePreMeetingDossier(input: {
   signingSecret: string;
   degraded?: boolean;
 }): CompiledPreMeetingDossier {
-  const uniqueSources = [...new Set(input.enrichmentSources)].sort();
+  const uniqueSources = Array.from(new Set(input.enrichmentSources)).sort();
   const normalizedDomain = input.accountDomain.trim().toLowerCase();
   const degradedFallback = Boolean(input.degraded);
   const sensitiveSources = uniqueSources.filter(
@@ -174,7 +179,7 @@ function createPreMeetingAiDossierPrismaRouteHandlers(deps: PreMeetingAiDossierP
         hostUserId: input.hostUserId,
         accountDomain: input.accountDomain.trim().toLowerCase(),
         r26BriefTemplateId: input.r26BriefTemplateId,
-        enrichmentSources: [...new Set(input.enrichmentSources)].sort(),
+        enrichmentSources: Array.from(new Set(input.enrichmentSources)).sort(),
         leadTimeMinutes: input.leadTimeMinutes,
         dlpRedactionEnabled: input.dlpRedactionEnabled,
         generationLatencyMs: input.generationLatencyMs,
