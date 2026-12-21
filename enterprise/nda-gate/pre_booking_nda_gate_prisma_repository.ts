@@ -57,7 +57,7 @@ interface NdaGateEvaluation {
   padesProofDigest: string | null;
 }
 
-function verifyApproval(tenantId: string, input: PreBookingNdaGateCreateInput) {
+function activeGrant(tenantId: string, envelope: string) {
   try {
     const entries = z
       .array(
@@ -73,17 +73,25 @@ function verifyApproval(tenantId: string, input: PreBookingNdaGateCreateInput) {
           .strict()
       )
       .parse(JSON.parse(runtimeEnv.ALCALEN_R33_APPROVALS ?? "[]"));
-    const grants = entries.filter((g) => g.tenantId === tenantId && g.envelope === input.r33EnvelopeId);
-    return (
-      grants.length === 1 &&
-      grants[0].bookingId === input.bookingId &&
-      grants[0].email === input.inviteeEmail &&
-      grants[0].thumbprint === input.padesSignerCertificateThumbprint &&
-      Date.parse(grants[0].expiresAt) > Date.now()
-    );
+    const grants = entries.filter((g) => g.tenantId === tenantId && g.envelope === envelope);
+    return grants.length === 1 && Date.parse(grants[0].expiresAt) > Date.now() ? grants[0] : null;
   } catch {
-    return false;
+    return null;
   }
+}
+function approvalEvidence(grant: NonNullable<ReturnType<typeof activeGrant>>, secret: string) {
+  return createHmac("sha256", secret)
+    .update(
+      JSON.stringify([
+        grant.tenantId,
+        grant.bookingId,
+        grant.envelope,
+        grant.email,
+        grant.thumbprint,
+        grant.expiresAt,
+      ])
+    )
+    .digest("hex");
 }
 function evaluatePreBookingNdaGate(input: {
   verified?: boolean;
@@ -117,13 +125,70 @@ function evaluatePreBookingNdaGate(input: {
   };
 }
 
-function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+function createAgreementRepository(deps: PreBookingNdaGatePrismaDeps) {
+  class AgreementRepository extends PrismaAlcalenStateRepository {
+    private current(row: { tenantId: string; payloadJson: string }) {
+      const data = JSON.parse(row.payloadJson);
+      if (!data.bookingConfirmationAllowed) return true;
+      const grant = activeGrant(row.tenantId, data.r33EnvelopeId);
+      return (
+        !!grant &&
+        grant.bookingId === data.bookingId &&
+        data.approvalEvidence === approvalEvidence(grant, deps.signingSecret)
+      );
+    }
+    override async listActive(tenantId: string, status?: string) {
+      return (await super.listActive(tenantId, status)).filter((row) => this.current(row));
+    }
+    override async findActiveById(tenantId: string, id: string) {
+      const row = await super.findActiveById(tenantId, id);
+      return row && this.current(row) ? row : null;
+    }
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (!this.current(result.record))
+        throw new AlcalenDomainInvariantError(
+          403,
+          "NDA_UNVERIFIED",
+          "Agreement evidence is no longer current"
+        );
+      return result;
+    }
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const record = await this.findActiveById(params.tenantId, params.id);
+      if (!record) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (record.status === "BLOCKED_UNSIGNED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "BLOCKED_UNSIGNED" || params.status === "DEGRADED_FALLBACK") {
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            approvalEvidence: null,
+            consentAttestation: null,
+            signedBeforeConfirm: false,
+            bookingConfirmationAllowed: false,
+            bookingConfirmationBlocked: true,
+            signedIntake100Pct: false,
+            padesProofDigest: null,
+            mobileReflowSignActive: true,
+          },
+        });
+      }
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  return new AgreementRepository(
     "R18-F56",
     deps.prisma.alcalenPreBookingNdaGateF56,
     deps.prisma.alcalenUsageLedger
   );
-
+}
+function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrismaDeps) {
+  const repository = createAgreementRepository(deps);
   return createAlcalenFeatureRouteHandlers<PreBookingNdaGateCreateInput, PreBookingNdaGateUpdateInput>({
     featureId: "R18-F56",
     eventType: "com.meridian.r18.r33_pre_booking_nda_consent_gate.v1",
@@ -138,7 +203,13 @@ function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrism
     extractDag: (input) =>
       input.gateNodes && input.gateEdges ? { nodes: input.gateNodes, edges: input.gateEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
-      const verified = !degraded && verifyApproval(actor.tenantId, input);
+      const grant = activeGrant(actor.tenantId, input.r33EnvelopeId);
+      const verified =
+        !degraded &&
+        !!grant &&
+        grant.bookingId === input.bookingId &&
+        grant.email === input.inviteeEmail &&
+        grant.thumbprint === input.padesSignerCertificateThumbprint;
       if (input.signedBeforeConfirm && !verified)
         throw new AlcalenDomainInvariantError(
           403,
@@ -170,6 +241,8 @@ function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrism
         mobileReflowSignActive: evaluation.mobileReflowSignActive,
         padesProofDigest: evaluation.padesProofDigest,
         consentAttestation,
+        approvalEvidence:
+          grant && evaluation.bookingConfirmationAllowed ? approvalEvidence(grant, deps.signingSecret) : null,
       };
     },
   });
