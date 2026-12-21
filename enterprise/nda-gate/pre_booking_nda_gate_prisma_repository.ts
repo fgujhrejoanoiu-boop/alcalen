@@ -1,12 +1,14 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch12PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -28,8 +30,8 @@ const preBookingNdaGateCreateSchema = z.object({
 const preBookingNdaGateUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "SIGNED_CONFIRMED", "BLOCKED_UNSIGNED", "DEGRADED_FALLBACK"]).optional(),
-  signedBeforeConfirm: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "BLOCKED_UNSIGNED", "DEGRADED_FALLBACK"]).optional(),
+  signedBeforeConfirm: z.never().optional(),
 });
 
 type PreBookingNdaGateCreateInput = z.infer<typeof preBookingNdaGateCreateSchema>;
@@ -55,7 +57,36 @@ interface NdaGateEvaluation {
   padesProofDigest: string | null;
 }
 
+function verifyApproval(tenantId: string, input: PreBookingNdaGateCreateInput) {
+  try {
+    const entries = z
+      .array(
+        z
+          .object({
+            tenantId: z.string(),
+            bookingId: z.string(),
+            email: z.string().email(),
+            envelope: z.string(),
+            thumbprint: z.string().min(8),
+            expiresAt: z.string().datetime(),
+          })
+          .strict()
+      )
+      .parse(JSON.parse(runtimeEnv.ALCALEN_R33_APPROVALS ?? "[]"));
+    const grants = entries.filter((g) => g.tenantId === tenantId && g.envelope === input.r33EnvelopeId);
+    return (
+      grants.length === 1 &&
+      grants[0].bookingId === input.bookingId &&
+      grants[0].email === input.inviteeEmail &&
+      grants[0].thumbprint === input.padesSignerCertificateThumbprint &&
+      Date.parse(grants[0].expiresAt) > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
 function evaluatePreBookingNdaGate(input: {
+  verified?: boolean;
   tenantId: string;
   bookingId: string;
   r33EnvelopeId: string;
@@ -64,6 +95,7 @@ function evaluatePreBookingNdaGate(input: {
   dropOffDetected: boolean;
 }): NdaGateEvaluation {
   const hasSignedProof =
+    input.verified === true &&
     input.signedBeforeConfirm &&
     typeof input.padesSignerCertificateThumbprint === "string" &&
     input.padesSignerCertificateThumbprint.length >= 8;
@@ -105,8 +137,16 @@ function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrism
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.gateNodes && input.gateEdges ? { nodes: input.gateNodes, edges: input.gateEdges } : null,
-    computeDomainPayload: (input, actor) => {
+    computeDomainPayload: (input, actor, degraded) => {
+      const verified = !degraded && verifyApproval(actor.tenantId, input);
+      if (input.signedBeforeConfirm && !verified)
+        throw new AlcalenDomainInvariantError(
+          403,
+          "NDA_UNVERIFIED",
+          "An active verified agreement is required"
+        );
       const evaluation = evaluatePreBookingNdaGate({
+        verified,
         tenantId: actor.tenantId,
         bookingId: input.bookingId,
         r33EnvelopeId: input.r33EnvelopeId,
@@ -119,7 +159,7 @@ function createPreBookingNdaGatePrismaRouteHandlers(deps: PreBookingNdaGatePrism
 
       return {
         bookingId: input.bookingId,
-        inviteeEmail: input.inviteeEmail,
+
         r33EnvelopeId: input.r33EnvelopeId,
         r04VaultArchiveRef: input.r04VaultArchiveRef,
         r35ComplianceTag: input.r35ComplianceTag,

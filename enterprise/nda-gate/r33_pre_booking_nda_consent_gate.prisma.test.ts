@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -173,8 +173,24 @@ function bearerHeader(tenantId: string, role: "admin" | "operator" = "admin"): s
   return `Bearer ${issueAlcalenBearerToken({ sub: "usr_f56", tenantId, roles: [role] }, SECRET)}`;
 }
 
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_R33_APPROVALS",
+    JSON.stringify([
+      {
+        tenantId: "tenant_legal_a",
+        bookingId: "bk_signet_01",
+        email: "counsel@client.example",
+        envelope: "env_r33_7788",
+        thumbprint: "cert_thumbprint_abc12345",
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F56 R33 Pre-Booking NDA & Consent Gate", () => {
-  it("blocks unsigned bookings with mobile reflow recovery and verifies PAdES signed proof", () => {
+  it("blocks unsigned bookings with mobile reflow recovery and checks trusted approval evidence", () => {
     const blocked = evaluatePreBookingNdaGate({
       tenantId: "tenant_legal_a",
       bookingId: "bk_nda_01",
@@ -189,6 +205,7 @@ describe("R18-F56 R33 Pre-Booking NDA & Consent Gate", () => {
 
     const signed = evaluatePreBookingNdaGate({
       tenantId: "tenant_legal_a",
+      verified: true,
       bookingId: "bk_nda_02",
       r33EnvelopeId: "env_r33_1002",
       signedBeforeConfirm: true,
@@ -256,7 +273,7 @@ describe("R18-F56 R33 Pre-Booking NDA & Consent Gate", () => {
       new Request("https://alcalen.test/api/v2/alcalen/pre-booking-nda-gate", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 4, status: "SIGNED_CONFIRMED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 4, status: "ACTIVE" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -265,7 +282,7 @@ describe("R18-F56 R33 Pre-Booking NDA & Consent Gate", () => {
       new Request("https://alcalen.test/api/v2/alcalen/pre-booking-nda-gate", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "SIGNED_CONFIRMED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patched.status).toBe(200);
