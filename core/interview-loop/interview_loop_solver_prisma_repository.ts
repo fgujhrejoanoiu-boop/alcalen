@@ -12,16 +12,25 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const interviewPanelSchema = z.object({
-  panelId: z.string().min(1).max(64),
-  leadInterviewerId: z.string().min(1).max(64),
-  shadowInterviewerId: z.string().min(1).max(64).optional(),
+  panelId: z.string().trim().min(1).max(64),
+  leadInterviewerId: z.string().trim().min(1).max(64),
+  shadowInterviewerId: z.string().trim().min(1).max(64).optional(),
   durationMinutes: z.number().int().min(15).max(180),
 });
 
 const interviewLoopCreateSchema = z.object({
   requisitionId: z.string().min(1).max(128),
   candidateRefHash: z.string().min(8).max(128),
-  panels: z.array(interviewPanelSchema).min(1).max(8),
+  panels: z
+    .array(interviewPanelSchema)
+    .min(1)
+    .max(8)
+    .refine(
+      (v) =>
+        new Set(v.map((p) => p.panelId)).size === v.length &&
+        v.every((p) => p.leadInterviewerId !== p.shadowInterviewerId),
+      "Duplicate panel or self-shadowing interviewer"
+    ),
   breakMinutesBetweenPanels: z.number().int().min(0).max(60).default(15),
   candidatePiiTtlDays: z.number().int().min(1).max(365).default(30),
   solveLatencyMs: z.number().min(0).max(5000).default(165),
@@ -100,7 +109,13 @@ function createInterviewLoopSolverPrismaRouteHandlers(deps: InterviewLoopSolverP
       const solved = solveInterviewLoop(input.panels, input.breakMinutesBetweenPanels);
       const loopScheduleDigest = createHash("sha256")
         .update(
-          `${actor.tenantId}:${input.requisitionId}:${input.candidateRefHash}:${input.panels.map((p) => p.panelId).join(",")}`
+          JSON.stringify([
+            actor.tenantId,
+            input.requisitionId,
+            input.candidateRefHash,
+            input.panels,
+            input.breakMinutesBetweenPanels,
+          ])
         )
         .digest("hex");
       return {
