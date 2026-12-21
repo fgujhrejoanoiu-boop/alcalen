@@ -43,7 +43,7 @@ const hipaaSlotUpdateSchema = z
   .object({
     id: z.string().min(1),
     expectedVersion: z.number().int().min(1),
-    status: z.enum(["ACTIVE", "LOCKED_CLINICAL", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+    status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
   })
   .strict();
 
@@ -89,7 +89,32 @@ function canAccessClinical(
   }
 }
 function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            patientPseudonym: null,
+            clinicianId: null,
+            clinicId: null,
+            slotStartIso: null,
+            slotEndIso: null,
+            baaVerified: false,
+            auditChainDigest: null,
+            calendarTitleMasked: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F05",
     deps.prisma.alcalenCoreF05State,
     deps.prisma.alcalenUsageLedger
