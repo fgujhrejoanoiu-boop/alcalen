@@ -63,7 +63,28 @@ function mintShortLivedEmbedJwt(
 }
 
 function createR37EmbeddedAnalyticsPrismaRouteHandlers(deps: R37EmbeddedAnalyticsPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            embedTokenIssued: false,
+            embedTokenFingerprint: null,
+            rlsPredicateDigest: null,
+            embedTtlSeconds: 0,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F23",
     deps.prisma.alcalenReportScheduleF23,
     deps.prisma.alcalenUsageLedger
