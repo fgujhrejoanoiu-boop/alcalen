@@ -483,6 +483,7 @@ describe("R18-F02 CRM-Synced Instant Lead Qualification — Prisma 4-Layer Suite
       .update("team-42:vp.sales@enterprise.io:enterprise.io:salesforce", "utf8")
       .digest("hex");
     expect(storedPayload.qualificationTier).toBe("ENTERPRISE");
+    expect(storedPayload).not.toHaveProperty("leadEmail");
     expect(storedPayload.leadHash).toBe(expectedHash);
     expect(storedPayload.leadHash).toHaveLength(64);
     expect(storedPayload.degradedFallback).toBe(false);
@@ -542,6 +543,7 @@ describe("R18-F02 CRM-Synced Instant Lead Qualification — Prisma 4-Layer Suite
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          origin: new URL(ROUTE_URL).origin,
           cookie: `next-auth.session-token=${sessionToken}`,
         },
         body: JSON.stringify({
@@ -753,4 +755,17 @@ describe("R18-F02 CRM-Synced Instant Lead Qualification — Prisma 4-Layer Suite
     expect(otherBody.degraded).toBe(false);
     expect(otherBody.data.status).toBe("ACTIVE");
   });
+});
+
+it("rejects a session write without Origin before accepting its payload", async () => {
+  const { handlers, sessionToken } = createHarness();
+  const response = await handlers.POST(
+    new Request(ROUTE_URL, {
+      method: "POST",
+      headers: { cookie: `next-auth.session-token=${sessionToken}` },
+      body: "{}",
+    })
+  );
+  expect(response.status).toBe(403);
+  expect((await response.json()).error.code).toBe("INVALID_ORIGIN");
 });

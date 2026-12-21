@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
@@ -11,10 +12,15 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { computeQualificationTier, type QualificationTier, qualifyBooking } from "./qualification";
 
 const crmLeadCreateSchema = z.object({
-  leadEmail: z.string().email(),
-  companyDomain: z.string().min(2),
+  leadEmail: z.string().trim().email().max(254),
+  bookingUid: z.string().trim().min(1).max(128).optional(),
+  gdprConsentGranted: z.boolean().optional(),
+  consentVersion: z.string().trim().min(1).max(64).optional(),
+  spamScore: z.number().min(0).max(100).optional(),
+  companyDomain: z.string().trim().min(2).max(253).toLowerCase(),
   crmProvider: z.enum(["salesforce", "hubspot", "pipedrive", "attio"]),
   annualContractValueUsd: z.number().min(0),
   idempotencyKey: z.string().min(4).optional(),
@@ -31,24 +37,14 @@ const crmLeadUpdateSchema = z.object({
 
 type CrmLeadCreateInput = z.infer<typeof crmLeadCreateSchema>;
 type CrmLeadUpdateInput = z.infer<typeof crmLeadUpdateSchema>;
-type QualificationTier = "ENTERPRISE" | "MID_MARKET" | "SMB";
 
 interface CrmSyncedPrismaHandlerDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch1PrismaClient, "alcalenCoreF02State" | "alcalenUsageLedger">;
   resolveAuth: AlcalenRouteRuntimeConfig<CrmLeadCreateInput, CrmLeadUpdateInput>["resolveAuth"];
   signingSecret: string;
   circuitBreaker?: TenantCircuitBreaker;
   rateLimiter?: TenantTokenBucketLimiter;
-}
-
-function computeQualificationTier(annualContractValueUsd: number): QualificationTier {
-  if (annualContractValueUsd >= 50000) {
-    return "ENTERPRISE";
-  }
-  if (annualContractValueUsd >= 10000) {
-    return "MID_MARKET";
-  }
-  return "SMB";
 }
 
 function computeLeadSha256Hash(
@@ -90,6 +86,7 @@ function createCrmSyncedPrismaRouteHandlers(deps: CrmSyncedPrismaHandlerDeps) {
     circuitBreaker: deps.circuitBreaker,
     rateLimiter: deps.rateLimiter,
     extractDag: extractRoutingDag,
+    prepareCreate: (input, actor, payload) => qualifyBooking(deps.transaction, actor, input, payload),
     computeDomainPayload: (input, actor, degraded) => {
       const qualificationTier = computeQualificationTier(input.annualContractValueUsd);
       const leadHash = computeLeadSha256Hash(
@@ -100,7 +97,6 @@ function createCrmSyncedPrismaRouteHandlers(deps: CrmSyncedPrismaHandlerDeps) {
       );
 
       return {
-        leadEmail: input.leadEmail,
         companyDomain: input.companyDomain,
         crmProvider: input.crmProvider,
         annualContractValueUsd: input.annualContractValueUsd,
