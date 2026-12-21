@@ -18,24 +18,57 @@ const onboardingStageSchema = z.enum(ONBOARDING_STAGES);
 const importSourceProviderSchema = z.enum(["calendly", "chilipiper", "csv", "ics"]);
 
 const importedTemplateSchema = z.object({
-  externalId: z.string().min(1),
-  title: z.string().min(1),
+  externalId: z.string().trim().min(1).max(160),
+  title: z.string().trim().min(1).max(250),
   durationMinutes: z.number().int().min(5).max(480),
   category: z.enum(["sales", "support", "clinical", "interview", "general"]).default("general"),
 });
 
-const onboardingImporterCreateSchema = z.object({
-  workspaceSlug: z.string().min(2),
-  sourceProvider: importSourceProviderSchema,
-  stage: onboardingStageSchema.default("DISCOVER"),
-  completedSteps: z.array(z.string().min(1)).default([]),
-  totalSteps: z.number().int().min(1).max(20).default(4),
-  importedTemplates: z.array(importedTemplateSchema).default([]),
-  lcpMs: z.number().min(0).max(30000).default(850),
-  idempotencyKey: z.string().min(4).optional(),
-  workflowNodes: z.array(z.string()).optional(),
-  workflowEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const onboardingImporterCreateSchema = z
+  .object({
+    workspaceSlug: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .min(2)
+      .max(80)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    timezone: z
+      .string()
+      .max(80)
+      .refine((value) => {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: value });
+          return !/^[+-]/.test(value);
+        } catch {
+          return false;
+        }
+      }, "Invalid time zone")
+      .optional(),
+    sourceProvider: importSourceProviderSchema,
+    stage: onboardingStageSchema.default("DISCOVER"),
+    completedSteps: z.array(z.string().trim().min(1)).max(20).default([]),
+    totalSteps: z.number().int().min(1).max(20).default(4),
+    importedTemplates: z
+      .array(importedTemplateSchema)
+      .max(500)
+      .refine(
+        (templates) => new Set(templates.map((t) => t.externalId)).size === templates.length,
+        "Duplicate provider template ID"
+      )
+      .default([]),
+    lcpMs: z.number().min(0).max(30000).default(850),
+    idempotencyKey: z.string().min(4).optional(),
+    workflowNodes: z.array(z.string()).optional(),
+    workflowEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (input) =>
+      new Set(input.completedSteps).size === input.completedSteps.length &&
+      input.completedSteps.length <= input.totalSteps &&
+      (input.stage !== "ACTIVATED" || input.completedSteps.length === input.totalSteps),
+    "Inconsistent onboarding checkpoints"
+  );
 
 const onboardingImporterUpdateSchema = z.object({
   id: z.string().min(1),
@@ -130,14 +163,27 @@ function normalizeImportedTemplates(
   provider: ImportSourceProvider,
   templates: readonly ImportedTemplateInput[]
 ): NormalizedTemplate[] {
-  return templates.map((tpl) => {
+  const used = new Set(["admin", "api", "login", "settings", "team", "auth"]);
+  const slugs = new Map<string, string>();
+  for (const tpl of templates
+    .slice()
+    .sort((a, b) => Number(a.externalId > b.externalId) - Number(a.externalId < b.externalId))) {
     const cleanSlug = tpl.title
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
+    const base = cleanSlug.slice(0, 65).replace(/-+$/, "") || "template";
+    let slug = base;
+    for (let suffix = 2; used.has(slug); suffix++) slug = base + "-" + suffix;
+    used.add(slug);
+    slugs.set(tpl.externalId, slug);
+  }
+  return templates.map((tpl) => {
+    const slug = slugs.get(tpl.externalId);
+    if (!slug) throw new Error("Missing template mapping");
     return {
       templateId: `${provider}:${tpl.externalId.trim()}`,
-      slug: cleanSlug || `template-${tpl.externalId.trim()}`,
+      slug,
       title: tpl.title.trim(),
       durationMinutes: tpl.durationMinutes,
       category: tpl.category,
@@ -179,8 +225,52 @@ function evaluateOnboardingStateMachine(
   };
 }
 
+class OnboardingRepository extends PrismaAlcalenStateRepository {
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const current = await this.findActiveById(params.tenantId, params.id);
+    if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+    if (current.version !== params.expectedVersion)
+      return { updated: false, reason: "VERSION_CONFLICT" } as const;
+    const prior = JSON.parse(current.payloadJson);
+    const stage = onboardingStageSchema.parse(
+      params.payload.stage ?? prior.stage ?? prior.stateMachine.currentStage
+    );
+    const steps = z
+      .array(z.string().trim().min(1))
+      .parse(params.payload.completedSteps ?? prior.completedSteps ?? []);
+    const total = z
+      .number()
+      .int()
+      .positive()
+      .parse(prior.totalSteps ?? 4);
+    const distinct = Array.from(new Set(steps));
+    if (
+      distinct.length > total ||
+      (stage === "ACTIVATED" && distinct.length !== total) ||
+      (params.status === "COMPLETED" && stage !== "ACTIVATED") ||
+      (prior.stage === "ACTIVATED" && stage !== "ACTIVATED")
+    ) {
+      return { updated: false, reason: "VERSION_CONFLICT" } as const;
+    }
+    const stateMachine = evaluateOnboardingStateMachine(stage, distinct, total);
+    const lcpMs = params.payload.lcpMs ?? prior.lcpMs;
+    return super.updateWithOptimisticLock({
+      ...params,
+      payload: {
+        stage,
+        completedSteps: distinct,
+        stateMachine,
+        completionPercent: stateMachine.completionPercent,
+        lcpMs,
+        lcpSlaCompliant: Number(lcpMs) < LCP_SLA_BUDGET_MS,
+      },
+    });
+  }
+}
 function createOnboardingImporterPrismaRouteHandlers(deps: OnboardingImporterPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  const repository = new OnboardingRepository(
     "R18-F19",
     deps.prisma.alcalenOnboardingProgressF19,
     deps.prisma.alcalenUsageLedger
@@ -217,6 +307,10 @@ function createOnboardingImporterPrismaRouteHandlers(deps: OnboardingImporterPri
       return {
         contractVersion: "internal.core.v1",
         workspaceSlug: input.workspaceSlug,
+        timezone: input.timezone,
+        totalSteps: input.totalSteps,
+        completedSteps: input.completedSteps,
+        stage: input.stage,
         providerProfile,
         stateMachine,
         completionPercent: stateMachine.completionPercent,
