@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../../api/v2/src/modules/alcalen/alcalen-auth";
@@ -74,18 +75,70 @@ function evaluateWebVitalsBudget(
 }
 
 function createWebShellSessionPrismaRouteHandlers(deps: WebShellSessionPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  const scope = new AsyncLocalStorage<{ userId?: string }>();
+  function owned(payloadJson: string) {
+    const actor = scope.getStore()?.userId;
+    return Boolean(actor) && JSON.parse(payloadJson).userId === actor;
+  }
+  class SessionRepository extends PrismaAlcalenStateRepository {
+    override async findActiveById(tenantId: string, id: string) {
+      const row = await super.findActiveById(tenantId, id);
+      return row && owned(row.payloadJson) ? row : null;
+    }
+    override async listActive(tenantId: string, status?: string) {
+      const rows = await super.listActive(tenantId, status);
+      return rows.filter((row) => owned(row.payloadJson));
+    }
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (!owned(result.record.payloadJson))
+        throw new AlcalenDomainInvariantError(403, "SESSION_OWNER", "Session unavailable");
+      return result;
+    }
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion)
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      const prior = JSON.parse(row.payloadJson);
+      const budget = evaluateWebVitalsBudget(
+        params.payload.lcpMs ?? prior.lcpMs,
+        prior.clsScore,
+        prior.inpMs,
+        prior.wcagCriticalViolations
+      );
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          vitalsCompliant: budget.vitalsCompliant,
+          wcagCompliant: budget.wcagCompliant,
+          slaCompliant: budget.overallCompliant,
+        },
+      });
+    }
+  }
+  const repository = new SessionRepository(
     "R18-F38",
     deps.prisma.alcalenWebWorkspaceSessionF38,
     deps.prisma.alcalenUsageLedger
   );
 
-  return createAlcalenFeatureRouteHandlers<WebShellSessionCreateInput, WebShellSessionUpdateInput>({
+  const handlers = createAlcalenFeatureRouteHandlers<WebShellSessionCreateInput, WebShellSessionUpdateInput>({
     featureId: "R18-F38",
     eventType: "com.meridian.r18.standalone_web_application.v1",
     routePath: "/api/v2/alcalen/standalone-web-application",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (req) => {
+      const result = await deps.resolveAuth(req);
+      const current = scope.getStore();
+      if (current && result.ok) current.userId = result.actor.actorId;
+      return result;
+    },
     signingSecret: deps.signingSecret,
     createSchema: webShellSessionCreateSchema,
     updateSchema: webShellSessionUpdateSchema,
@@ -129,6 +182,13 @@ function createWebShellSessionPrismaRouteHandlers(deps: WebShellSessionPrismaDep
       };
     },
   });
+  return {
+    ...handlers,
+    GET: (...args: Parameters<typeof handlers.GET>) => scope.run({}, () => handlers.GET(...args)),
+    POST: (...args: Parameters<typeof handlers.POST>) => scope.run({}, () => handlers.POST(...args)),
+    PATCH: (...args: Parameters<typeof handlers.PATCH>) => scope.run({}, () => handlers.PATCH(...args)),
+    DELETE: (...args: Parameters<typeof handlers.DELETE>) => scope.run({}, () => handlers.DELETE(...args)),
+  };
 }
 
 export {
