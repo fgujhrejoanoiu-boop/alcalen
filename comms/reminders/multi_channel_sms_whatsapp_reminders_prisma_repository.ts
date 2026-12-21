@@ -16,7 +16,7 @@ const CONTRACT_VERSION = "internal.core.v1";
 const smsWhatsappReminderCreateSchema = z.object({
   bookingId: z.string().min(2).max(128),
   channel: z.enum(["sms", "whatsapp", "dual_failover"]),
-  recipientPhoneE164: z.string().min(8).max(20),
+  recipientPhoneE164: z.string().regex(/^\+[1-9]\d{7,14}$/),
   templateLocale: z.string().min(2).default("en-US"),
   offsetMinutesBefore: z.number().int().min(5).max(10080).default(60),
   optInConsentVerified: z.boolean(),
@@ -121,7 +121,25 @@ function planReminderDispatch(input: {
 }
 
 function createSmsWhatsappReminderPrismaRouteHandlers(deps: SmsWhatsappReminderPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class Reminders extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const prior = await this.findActiveById(params.tenantId, params.id);
+      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (prior.version !== params.expectedVersion || prior.status === "OPTED_OUT") return conflict;
+      if (params.status === "OPTED_OUT" || params.payload.optInConsentVerified === false)
+        return super.updateWithOptimisticLock({
+          ...params,
+          status: "OPTED_OUT",
+          payload: { optInConsentVerified: false, dispatchAllowed: false },
+        });
+      if (!JSON.parse(prior.payloadJson).optInConsentVerified) return conflict;
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new Reminders(
     "R18-F65",
     deps.prisma.alcalenSmsWhatsappReminderF65,
     deps.prisma.alcalenUsageLedger
