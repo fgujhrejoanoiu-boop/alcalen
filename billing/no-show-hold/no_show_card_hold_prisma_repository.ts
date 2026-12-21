@@ -48,21 +48,23 @@ const paymentMethodTokenSchema = z
     message: "paymentMethodToken must be strictly PCI SAQ-A tokenized (pm_..., tok_..., or card_tok_...)",
   });
 
-const noShowCardHoldCreateSchema = z.object({
-  setupIntentId: setupIntentIdSchema,
-  paymentMethodToken: paymentMethodTokenSchema,
-  holdAmountCents: z.number().int().min(50).max(10_000_000),
-  currency: z.string().regex(CURRENCY_CODE_REGEX).default("USD"),
-  noShowRiskScore: z.number().min(0).max(1),
-  captureSuccessRatePct: z.number().min(0).max(100).default(100),
-  authExpiresAtIso: z.string().datetime(),
-  autoCaptureEnabled: z.boolean().default(true),
-  bookingId: z.string().min(1).max(128).optional(),
-  r20LedgerRef: z.string().min(1).max(128).optional(),
-  idempotencyKey: z.string().min(4).optional(),
-  holdNodes: z.array(z.string()).optional(),
-  holdEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const noShowCardHoldCreateSchema = z
+  .object({
+    setupIntentId: setupIntentIdSchema,
+    paymentMethodToken: paymentMethodTokenSchema,
+    holdAmountCents: z.number().int().min(50).max(10_000_000),
+    currency: z.string().regex(CURRENCY_CODE_REGEX).default("USD"),
+    noShowRiskScore: z.number().min(0).max(1),
+    captureSuccessRatePct: z.number().min(0).max(100).default(100),
+    authExpiresAtIso: z.string().datetime(),
+    autoCaptureEnabled: z.boolean().default(false),
+    bookingId: z.string().min(1).max(128).optional(),
+    r20LedgerRef: z.string().min(1).max(128).optional(),
+    idempotencyKey: z.string().min(4).optional(),
+    holdNodes: z.array(z.string()).optional(),
+    holdEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .strict();
 
 const noShowCardHoldUpdateSchema = z.object({
   id: z.string().min(1),
@@ -164,8 +166,8 @@ function createNoShowCardHoldPrismaRouteHandlers(deps: NoShowCardHoldPrismaDeps)
       input.holdNodes && input.holdEdges ? { nodes: input.holdNodes, edges: input.holdEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
       const policy = evaluateNoShowCardHoldPolicy(input);
-      const tokenFingerprint = createHash("sha256")
-        .update(input.paymentMethodToken)
+      const tokenFingerprint = createHmac("sha256", deps.signingSecret)
+        .update(JSON.stringify([actor.tenantId, input.paymentMethodToken]))
         .digest("hex")
         .slice(0, 16);
       const holdCanonical = [
