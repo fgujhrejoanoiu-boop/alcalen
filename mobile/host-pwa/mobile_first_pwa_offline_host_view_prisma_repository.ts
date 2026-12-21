@@ -17,7 +17,7 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const mobilePwaOfflineHostCreateSchema = z.object({
-  hostDeviceId: z.string().min(3),
+  hostDeviceId: z.string().trim().min(3).max(128),
   offlineCacheScope: z.enum(["today_only", "next_7_days", "next_30_days"]),
   webAuthnEnforced: z.literal(true).default(true),
   pushEndpointUrl: z.string().url().optional(),
@@ -68,7 +68,8 @@ interface PwaHostSnapshotEvaluation {
 function evaluatePwaHostSnapshot(
   tenantId: string,
   input: MobilePwaOfflineHostCreateInput,
-  signingSecret: string
+  signingSecret: string,
+  priorEndpointHash: string | null = null
 ): PwaHostSnapshotEvaluation {
   if (input.pushEndpointUrl && !isHttpsSafeUrl(input.pushEndpointUrl)) {
     throw new AlcalenDomainInvariantError(
@@ -83,7 +84,7 @@ function evaluatePwaHostSnapshot(
   const backgroundSyncRequired = input.cacheAgeSeconds > 300;
   const pushEndpointHash = input.pushEndpointUrl
     ? createHmac("sha256", signingSecret).update(`${tenantId}|${input.pushEndpointUrl}`).digest("hex")
-    : null;
+    : priorEndpointHash;
 
   const canonical = `${tenantId}|${input.hostDeviceId}|${input.offlineCacheScope}|${String(input.webAuthnEnforced)}|${pushEndpointHash ?? "none"}|${String(input.lighthousePwaScore)}|${String(input.mobileLoadLatencyMs)}|${String(input.cacheAgeSeconds)}|${String(input.syncGeneration)}`;
   const cacheManifestDigest = createHmac("sha256", signingSecret).update(canonical).digest("hex");
@@ -143,7 +144,8 @@ function createMobilePwaOfflineHostPrismaRouteHandlers(deps: MobilePwaOfflineHos
       if (
         prior.version !== params.expectedVersion ||
         prior.status === "REVOKED" ||
-        Number(params.payload.syncGeneration) <= current.syncGeneration
+        (params.payload.syncGeneration !== undefined &&
+          Number(params.payload.syncGeneration) <= current.syncGeneration)
       )
         return { updated: false, reason: "VERSION_CONFLICT" } as const;
       if (params.status === "REVOKED")
@@ -151,13 +153,33 @@ function createMobilePwaOfflineHostPrismaRouteHandlers(deps: MobilePwaOfflineHos
           ...params,
           payload: {
             pushEndpointHash: null,
-            pushEnabled: false,
-            manifestDigest: null,
+            pwaCompliant: false,
+            cacheManifestDigest: null,
             manifestSignature: null,
             backgroundSyncRequired: false,
           },
         });
-      return super.updateWithOptimisticLock(params);
+      const input = mobilePwaOfflineHostCreateSchema.safeParse({
+        ...current,
+        ...params.payload,
+        pushEndpointUrl: undefined,
+      });
+      if (
+        !input.success ||
+        (current.pushEndpointHash !== null &&
+          !z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .safeParse(current.pushEndpointHash).success)
+      )
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      const snapshot = evaluatePwaHostSnapshot(
+        params.tenantId,
+        input.data,
+        deps.signingSecret,
+        current.pushEndpointHash
+      );
+      return super.updateWithOptimisticLock({ ...params, payload: { ...params.payload, ...snapshot } });
     }
   }
   const repository = new DeviceRepository(
