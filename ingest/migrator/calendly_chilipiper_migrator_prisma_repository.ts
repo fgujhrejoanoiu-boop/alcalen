@@ -12,20 +12,47 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const migratorCreateSchema = z.object({
-  sourceProvider: z.enum(["calendly", "chilipiper"]),
-  eventTypesImported: z.number().int().min(0),
-  routingRulesImported: z.number().int().min(0),
-  teamsImported: z.number().int().min(0),
-  ruleFidelityPct: z.number().min(0).max(100),
-  estimatedMinutes: z.number().min(0),
-  legacyBookingUrls: z.array(z.string().min(1)).max(50).default([]),
-  oauthTokenRaw: z.string().min(8).optional(),
-  idempotencyKey: z.string().min(4).optional(),
-  migrationNodes: z.array(z.string()).optional(),
-  migrationEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const migratorCreateSchema = z
+  .object({
+    sourceProvider: z.enum(["calendly", "chilipiper"]),
+    eventTypesImported: z.number().int().min(0),
+    routingRulesImported: z.number().int().min(0),
+    teamsImported: z.number().int().min(0),
+    ruleFidelityPct: z.number().min(0).max(100),
+    estimatedMinutes: z.number().min(0),
+    legacyBookingUrls: z.array(z.string().trim().url().max(2048)).max(50).default([]),
+    oauthTokenRaw: z.string().min(8).optional(),
+    idempotencyKey: z.string().min(4).optional(),
+    migrationNodes: z.array(z.string()).optional(),
+    migrationEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const provider = v.sourceProvider === "calendly" ? "calendly.com" : "chilipiper.com";
+    const slugs = new Set<string>();
+    for (const source of Array.from(new Set(v.legacyBookingUrls))) {
+      let url: URL;
+      try {
+        url = new URL(source);
+      } catch {
+        return false;
+      }
+      if (
+        url.protocol !== "https:" ||
+        url.port ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        url.pathname === "/" ||
+        !(url.hostname === provider || url.hostname.endsWith("." + provider))
+      )
+        return false;
+      const slug = toRedirectSlug(source, v.sourceProvider);
+      if (slugs.has(slug)) return false;
+      slugs.add(slug);
+    }
+    return true;
+  }, "Invalid provider URL or duplicate destination");
 const migratorUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -66,12 +93,7 @@ interface CalendlyChiliPiperMigratorPrismaDeps {
 }
 
 function toRedirectSlug(rawUrl: string, sourceProvider: MigratorCreateInput["sourceProvider"]): string {
-  let pathname = rawUrl;
-  try {
-    pathname = new URL(rawUrl).pathname;
-  } catch {
-    pathname = rawUrl;
-  }
+  const pathname = new URL(rawUrl).pathname;
   const normalized = pathname
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/g, "-")
