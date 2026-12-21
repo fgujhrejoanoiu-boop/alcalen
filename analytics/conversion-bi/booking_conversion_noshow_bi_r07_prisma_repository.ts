@@ -11,20 +11,29 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const conversionNoShowBiCreateSchema = z.object({
-  funnelId: z.string().min(2).max(128),
-  windowPeriod: z.enum(["7d", "30d", "90d", "quarter"]),
-  pageViews: z.number().int().min(1),
-  slotSelections: z.number().int().min(0),
-  confirmedBookings: z.number().int().min(0),
-  completedMeetings: z.number().int().min(0),
-  noShowCount: z.number().int().min(0),
-  r07DatasetRef: z.string().min(2).max(128).default("r07_booking_funnel_v1"),
-  queryLatencyMs: z.number().min(0).default(110),
-  idempotencyKey: z.string().min(4).optional(),
-  biNodes: z.array(z.string()).optional(),
-  biEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const conversionNoShowBiCreateSchema = z
+  .object({
+    funnelId: z.string().min(2).max(128),
+    windowPeriod: z.enum(["7d", "30d", "90d", "quarter"]),
+    pageViews: z.number().int().min(0),
+    slotSelections: z.number().int().min(0),
+    confirmedBookings: z.number().int().min(0),
+    completedMeetings: z.number().int().min(0),
+    noShowCount: z.number().int().min(0),
+    r07DatasetRef: z.string().min(2).max(128).default("r07_booking_funnel_v1"),
+    queryLatencyMs: z.number().min(0).default(110),
+    idempotencyKey: z.string().min(4).optional(),
+    biNodes: z.array(z.string()).optional(),
+    biEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) =>
+      v.pageViews <= Number.MAX_SAFE_INTEGER &&
+      v.slotSelections <= v.pageViews &&
+      v.confirmedBookings <= v.slotSelections &&
+      v.completedMeetings + v.noShowCount <= v.confirmedBookings,
+    "Inconsistent funnel totals"
+  );
 
 const conversionNoShowBiUpdateSchema = z.object({
   id: z.string().min(1),
@@ -62,7 +71,9 @@ function computeFunnelBiMetrics(
   input: ConversionNoShowBiCreateInput,
   signingSecret: string
 ): FunnelBiMetrics {
-  const conversionRatePct = Number(((input.confirmedBookings / input.pageViews) * 100).toFixed(2));
+  const conversionRatePct = input.pageViews
+    ? Number(((input.confirmedBookings / input.pageViews) * 100).toFixed(2))
+    : 0;
   const noShowRatePct =
     input.confirmedBookings > 0
       ? Number(((input.noShowCount / input.confirmedBookings) * 100).toFixed(2))
@@ -117,7 +128,27 @@ function buildConversionNoShowBiPayload(
 }
 
 function createConversionNoShowBiPrismaRouteHandlers(deps: ConversionNoShowBiPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class SnapshotRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      if (params.payload.queryLatencyMs === undefined) return super.updateWithOptimisticLock(params);
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (current.version !== params.expectedVersion)
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      const prior = JSON.parse(current.payloadJson);
+      const parsed = conversionNoShowBiCreateSchema.parse({ ...prior, ...params.payload });
+      const payload = buildConversionNoShowBiPayload(
+        parsed,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new SnapshotRepository(
     "R18-F68",
     deps.prisma.alcalenConversionNoShowBiF68,
     deps.prisma.alcalenUsageLedger
@@ -128,7 +159,13 @@ function createConversionNoShowBiPrismaRouteHandlers(deps: ConversionNoShowBiPri
     eventType: "com.meridian.r18.booking_conversion_no_show_bi_r07.v1",
     routePath: "/api/v2/alcalen/booking-conversion-no-show-bi-r07",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: (request) =>
+      deps.resolveAuth({
+        ...request,
+        requiredRoles: request.requiredRoles?.includes("auditor")
+          ? ["admin", "auditor", "service"]
+          : ["admin", "service"],
+      }),
     signingSecret: deps.signingSecret,
     createSchema: conversionNoShowBiCreateSchema,
     updateSchema: conversionNoShowBiUpdateSchema,

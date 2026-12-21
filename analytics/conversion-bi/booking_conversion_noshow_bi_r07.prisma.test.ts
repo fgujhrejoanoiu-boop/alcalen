@@ -212,6 +212,9 @@ describe("R18-F68 Booking Conversion & No-Show BI (R07) Prisma Route", () => {
       })
     );
     expect(patchRes.status).toBe(200);
+    const revised = JSON.parse((await patchRes.clone().json()).data.payloadJson);
+    expect(revised.queryLatencyMs).toBe(95);
+    expect(revised.r07AttestationSignature).not.toEqual(payload.r07AttestationSignature);
 
     const staleRes = await handlers.PATCH(
       new Request("https://alcalen.test/api/v2/alcalen/conversion-noshow-bi", {
