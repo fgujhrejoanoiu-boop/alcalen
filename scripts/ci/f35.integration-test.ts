@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/autonomous-agent-v2/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/self-optimizing-autonomous-domain-agent-v2/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F35",
   ["autonomous-agent-v2", primary],
   ["self-optimizing-autonomous-domain-agent-v2", alias],
@@ -23,5 +24,18 @@ verifyFeatureRoutes(
       [{ maxSteps: 1 }, 422],
     ],
     excluded: ["Optimize Q4 EMEA"],
+  },
+  {
+    "invalidates an execution trace at a budget stop": async ({ create, patch }) => {
+      const row = await create();
+      const stopped = await patch(row, { status: "BUDGET_HALTED", sandboxSpinUpMs: 1500 });
+      expect(JSON.parse(stopped.payloadJson)).toMatchObject({
+        executionState: "BUDGET_HALTED",
+        withinBounds: false,
+        executionTraceDigest: null,
+        slaCompliant: false,
+      });
+      await patch(stopped, { status: "ACTIVE" }, 409);
+    },
   }
 );

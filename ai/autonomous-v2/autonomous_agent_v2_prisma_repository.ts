@@ -95,7 +95,35 @@ function evaluateBoundedPlanGraph(
 }
 
 function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2PrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "BUDGET_HALTED") return conflict;
+      const elapsed = params.payload.sandboxSpinUpMs;
+      const halted = params.status === "BUDGET_HALTED";
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          ...(typeof elapsed === "number" ? { slaCompliant: elapsed < 1500 } : {}),
+          ...(halted
+            ? {
+                executionState: "BUDGET_HALTED",
+                withinBounds: false,
+                haltReason: "BUDGET_HALTED",
+                executionTraceDigest: null,
+              }
+            : {}),
+        },
+      });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F35",
     deps.prisma.alcalenAutonomousAgentRunF35,
     deps.prisma.alcalenUsageLedger
