@@ -98,7 +98,7 @@ function constantTimeEquals(a: string, b: string): boolean {
 }
 
 function base64UrlEncode(input: string | Buffer): string {
-  return Buffer.from(input).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return (typeof input === "string" ? Buffer.from(input) : input).toString("base64url");
 }
 
 function base64UrlDecode(input: string): string {
@@ -126,8 +126,8 @@ function issueAlcalenBearerToken(
   signingSecret: string,
   nowMs: () => number = (): number => Date.now()
 ): string {
-  if (!signingSecret || signingSecret.length < 16) {
-    throw new Error("Alcalen signing secret must be at least 16 characters");
+  if (!signingSecret || signingSecret.trim().length < 32) {
+    throw new Error("Alcalen signing secret must be at least 32 characters");
   }
   const nowSec = Math.floor(nowMs() / 1000);
   const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -159,6 +159,9 @@ function verifyBearerToken(
   signingSecret: string,
   nowMs: () => number
 ): { ok: true; actor: AuthenticatedActor } | AuthFailure {
+  if (signingSecret.trim().length < 32 || token.length > 8192) {
+    return fail(401, "INVALID_TOKEN", "Invalid signing configuration or token length");
+  }
   const parts = token.split(".");
   if (parts.length !== 3) {
     return fail(401, "INVALID_TOKEN", "Malformed bearer token");
@@ -205,10 +208,14 @@ function verifyBearerToken(
   }
 
   const nowSec = Math.floor(nowMs() / 1000);
+  if (!Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat > nowSec + 30) {
+    return fail(401, "INVALID_TOKEN", "Invalid token timestamps");
+  }
   if (exp <= nowSec) {
     return fail(401, "TOKEN_EXPIRED", "Bearer token has expired");
   }
 
+  if (exp <= iat) return fail(401, "INVALID_TOKEN", "Invalid token lifetime");
   const verifiedRoles: AlcalenRole[] = [];
   for (const role of rawRoles) {
     if (typeof role === "string" && VALID_ROLES.has(role as AlcalenRole)) {
@@ -235,7 +242,7 @@ function verifyApiKey(
   nowMs: () => number
 ): { ok: true; actor: AuthenticatedActor } | AuthFailure {
   let matched: Omit<AuthenticatedActor, "tokenType" | "issuedAt" | "expiresAt"> | undefined;
-  for (const [registeredKey, identity] of apiKeys.entries()) {
+  for (const [registeredKey, identity] of Array.from(apiKeys.entries())) {
     if (constantTimeEquals(registeredKey, presentedKey)) {
       matched = identity;
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -173,6 +173,22 @@ function bearerHeader(tenantId: string, role: "admin" | "operator" = "admin"): s
   return `Bearer ${issueAlcalenBearerToken({ sub: "usr_f55", tenantId, roles: [role] }, SECRET)}`;
 }
 
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_MASKING_GRANTS",
+    JSON.stringify([
+      {
+        tenantId: "tenant_health_a",
+        actorId: "usr_f55",
+        baa: "baa_2026_meridian",
+        scope: "r22_clinician_ward_a",
+        vault: "r08_vault_key_01",
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F55 HIPAA BAA & Zero-PII Calendar Masking", () => {
   it("enforces zero-PHI masking even when staff misconfigures maskingEnabled=false and encrypts PHI into R08 vault", () => {
     const masked = maskClinicalCalendarPayload(

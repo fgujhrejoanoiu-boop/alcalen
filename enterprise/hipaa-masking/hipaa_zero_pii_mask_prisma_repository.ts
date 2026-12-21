@@ -1,6 +1,7 @@
 import { createCipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch11PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
@@ -8,6 +9,7 @@ import type {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import { deriveHkdfKey } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -30,19 +32,21 @@ function countPhiMatches(text: string): number {
   return count;
 }
 
-const hipaaZeroPiiMaskCreateSchema = z.object({
-  bookingId: z.string().min(1).max(128),
-  calendarProvider: z.enum(["google", "microsoft_graph"]),
-  r33BaaAgreementId: z.string().min(4).max(128),
-  r22RebacScopeId: z.string().min(2).max(128),
-  r08VaultKeyId: z.string().min(4).max(128),
-  rawClinicalTitle: z.string().min(1).max(256),
-  rawClinicalNotes: z.string().min(1).max(2048),
-  staffRequestedMaskingEnabled: z.boolean().default(true),
-  idempotencyKey: z.string().min(4).optional(),
-  complianceNodes: z.array(z.string()).optional(),
-  complianceEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const hipaaZeroPiiMaskCreateSchema = z
+  .object({
+    bookingId: z.string().min(1).max(128),
+    calendarProvider: z.enum(["google", "microsoft_graph"]),
+    r33BaaAgreementId: z.string().min(4).max(128),
+    r22RebacScopeId: z.string().min(2).max(128),
+    r08VaultKeyId: z.string().min(4).max(128),
+    rawClinicalTitle: z.string().min(1).max(256),
+    rawClinicalNotes: z.string().min(1).max(2048),
+    staffRequestedMaskingEnabled: z.boolean().default(true),
+    idempotencyKey: z.string().min(4).optional(),
+    complianceNodes: z.array(z.string()).optional(),
+    complianceEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .strict();
 
 const hipaaZeroPiiMaskUpdateSchema = z.object({
   id: z.string().min(1),
@@ -162,6 +166,36 @@ function createHipaaZeroPiiMaskPrismaRouteHandlers(deps: HipaaZeroPiiMaskPrismaD
         ? { nodes: input.complianceNodes, edges: input.complianceEdges }
         : null,
     computeDomainPayload: (input, actor) => {
+      let approved = false;
+      try {
+        const grants = z
+          .array(
+            z
+              .object({
+                tenantId: z.string(),
+                actorId: z.string(),
+                baa: z.string(),
+                scope: z.string(),
+                vault: z.string(),
+                expiresAt: z.string().datetime(),
+              })
+              .strict()
+          )
+          .parse(JSON.parse(runtimeEnv.ALCALEN_MASKING_GRANTS ?? "[]"));
+        approved = grants.some(
+          (grant) =>
+            grant.actorId === actor.actorId &&
+            grant.tenantId === actor.tenantId &&
+            grant.baa === input.r33BaaAgreementId &&
+            grant.scope === input.r22RebacScopeId &&
+            grant.vault === input.r08VaultKeyId &&
+            Date.parse(grant.expiresAt) > Date.now()
+        );
+      } catch {
+        approved = false;
+      }
+      if (!approved)
+        throw new AlcalenDomainInvariantError(403, "MASKING_GRANT_REQUIRED", "Clinical policy denied");
       const masked = maskClinicalCalendarPayload(
         {
           tenantId: actor.tenantId,
@@ -185,8 +219,8 @@ function createHipaaZeroPiiMaskPrismaRouteHandlers(deps: HipaaZeroPiiMaskPrismaD
         maskedExternalDescription: masked.maskedExternalDescription,
         enforcedMaskOverrideApplied: masked.enforcedMaskOverrideApplied,
         phiLeakedCount: masked.phiLeakedCount,
-        hipaaBaaActive: true,
-        wormAuditImmutable: true,
+        hipaaBaaActive: approved,
+        wormAuditImmutable: false,
         r08VaultEnvelope: masked.r08VaultEnvelope,
         wormAuditDigest: masked.wormAuditDigest,
       };
