@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch16PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -30,7 +30,7 @@ const autonomousNlExecutionCreateSchema = z.object({
   maxReschedulesPerBooking: z.number().int().min(1).max(3).default(3),
   currentRescheduleCount: z.number().int().min(0).default(0),
   mutatesHumanMeetingsOrWeights: z.boolean().default(false),
-  hitlApproved: z.boolean().default(false),
+  hitlApproved: z.literal(false).default(false),
   idempotencyKey: z.string().min(4).optional(),
   planNodes: z.array(z.string()).optional(),
   planEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -39,8 +39,8 @@ const autonomousNlExecutionCreateSchema = z.object({
 const autonomousNlExecutionUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "AWAITING_HITL", "EXECUTED", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
-  hitlApproved: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "AWAITING_HITL", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
+  hitlApproved: z.never().optional(),
 });
 
 type AutonomousNlExecutionCreateInput = z.infer<typeof autonomousNlExecutionCreateSchema>;
@@ -78,7 +78,11 @@ function evaluateAutonomousNlExecution(
       "R38 NL-intent caps require respectCalendarBusy=true and noDoubleBookingLock=true"
     );
   }
-  if (input.currentRescheduleCount > input.maxReschedulesPerBooking) {
+  if (
+    input.currentRescheduleCount > input.maxReschedulesPerBooking ||
+    (input.mcpTools.includes("exec_reschedule_workflow") &&
+      input.currentRescheduleCount >= input.maxReschedulesPerBooking)
+  ) {
     throw new AlcalenDomainInvariantError(
       400,
       "MAX_RESCHEDULES_EXCEEDED",
@@ -88,11 +92,20 @@ function evaluateAutonomousNlExecution(
 
   const dedupedTools = Array.from(new Set(input.mcpTools));
   const hitlApprovalRequired =
-    input.mutatesHumanMeetingsOrWeights || dedupedTools.includes("assign_round_robin_pool");
+    input.mutatesHumanMeetingsOrWeights || dedupedTools.some((tool) => tool !== "propose_mutual_slots");
   const executionState = hitlApprovalRequired && !input.hitlApproved ? "AWAITING_HITL" : "READY_TO_EXECUTE";
 
   const canonical = `${tenantId}|${input.personaRole}|${dedupedTools.join(",")}|${executionState}|${input.currentRescheduleCount}/${input.maxReschedulesPerBooking}`;
-  const rollbackSnapshotDigest = createHash("sha256").update(canonical).digest("hex");
+  const rollbackSnapshotDigest = createHmac("sha256", signingSecret)
+    .update(
+      JSON.stringify([
+        canonical,
+        input.naturalLanguageIntent,
+        input.respectCalendarBusy,
+        input.noDoubleBookingLock,
+      ])
+    )
+    .digest("hex");
   const auditSignature = createHmac("sha256", signingSecret)
     .update(`${tenantId}|${rollbackSnapshotDigest}`)
     .digest("hex");
@@ -126,7 +139,7 @@ function buildAutonomousNlPayload(
     contractVersion: "internal.core.v1",
     featureId: "R18-F80",
     personaRole: input.personaRole,
-    naturalLanguageIntent: input.naturalLanguageIntent,
+
     mcpTools: evaluation.dedupedTools,
     respectCalendarBusy: input.respectCalendarBusy,
     noDoubleBookingLock: input.noDoubleBookingLock,

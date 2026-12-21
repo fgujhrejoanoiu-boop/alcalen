@@ -178,8 +178,7 @@ describe("R18-F80 Autonomous Natural-Language AI Execution Prisma Route", () => 
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "EXECUTED",
-          hitlApproved: true,
+          status: "AWAITING_HITL",
         }),
       })
     );

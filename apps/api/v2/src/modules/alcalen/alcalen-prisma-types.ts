@@ -1,6 +1,6 @@
 /**
  * Typed Prisma delegate interfaces matching packages/prisma/schema.prisma
- * for Alcalen Batches 1–10 (R18-F01..R18-F50) and the immutable usage ledger.
+ * for Alcalen Batches 1–16 (R18-F01..R18-F80) and the immutable usage ledger.
  */
 interface AlcalenStateRow {
   id: string;

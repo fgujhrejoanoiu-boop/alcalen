@@ -3354,10 +3354,10 @@ model AlcalenCoreF01State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f01_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f01_tenant_status_idx")
   @@map("alcalen_core_f01_state_f01")
 }
 
@@ -3371,10 +3371,10 @@ model AlcalenCoreF02State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f02_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f02_tenant_status_idx")
   @@map("alcalen_core_f02_state_f02")
 }
 
@@ -3388,10 +3388,10 @@ model AlcalenCoreF03State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f03_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f03_tenant_status_idx")
   @@map("alcalen_core_f03_state_f03")
 }
 
@@ -3405,10 +3405,10 @@ model AlcalenCoreF04State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f04_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f04_tenant_status_idx")
   @@map("alcalen_core_f04_state_f04")
 }
 
@@ -3422,10 +3422,10 @@ model AlcalenCoreF05State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f05_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f05_tenant_status_idx")
   @@map("alcalen_core_f05_state_f05")
 }
 
@@ -3439,7 +3439,7 @@ model AlcalenUsageLedger {
   checksum      String
   createdAt     DateTime @default(now()) @map("created_at")
 
-  @@index([tenantId, featureId, createdAt])
+  @@index([tenantId, featureId, createdAt], map: "alcalen_usage_ledger_tenant_feature_idx")
   @@map("alcalen_usage_ledger")
 }
 
@@ -3457,10 +3457,10 @@ model AlcalenCoreF06State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f06_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f06_tenant_status_idx")
   @@map("alcalen_core_f06_state_f06")
 }
 
@@ -3474,10 +3474,10 @@ model AlcalenCoreF07State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f07_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f07_tenant_status_idx")
   @@map("alcalen_core_f07_state_f07")
 }
 
@@ -3491,10 +3491,10 @@ model AlcalenCoreF08State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f08_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f08_tenant_status_idx")
   @@map("alcalen_core_f08_state_f08")
 }
 
@@ -3508,10 +3508,10 @@ model AlcalenAuthF09State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_auth_f09_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_auth_f09_tenant_status_idx")
   @@map("alcalen_auth_f09_state_f09")
 }
 
@@ -3525,10 +3525,10 @@ model AlcalenAiF10State {
   auditChecksum  String    @map("audit_checksum")
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey")
-  @@index([tenantId, status, deletedAt])
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_ai_f10_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_ai_f10_tenant_status_idx")
   @@map("alcalen_ai_f10_state_f10")
 }
 
@@ -3542,7 +3542,7 @@ model AlcalenTelemetrySloWindowF11 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3560,7 +3560,7 @@ model AlcalenMcpToolInvocationF12 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3578,7 +3578,7 @@ model AlcalenCloudeventsOutboxF13 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3596,7 +3596,7 @@ model AlcalenSearchSyncCheckpointF14 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3614,7 +3614,7 @@ model AlcalenCiQualitySnapshotF15 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3632,7 +3632,7 @@ model AlcalenApiKeyGrantF16 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3650,9 +3650,9 @@ model AlcalenStoragePartitionCatalogF17 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_storage_partition_catalog_f17_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_storage_partition_catalog_f17")
@@ -3668,7 +3668,7 @@ model AlcalenSecurityAuditLedgerF18 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3686,7 +3686,7 @@ model AlcalenOnboardingProgressF19 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3704,7 +3704,7 @@ model AlcalenBillingEntitlementF20 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3722,7 +3722,7 @@ model AlcalenPerfBenchmarkRunF21 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3740,7 +3740,7 @@ model AlcalenCollabCrdtSnapshotF22 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3758,7 +3758,7 @@ model AlcalenReportScheduleF23 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3776,7 +3776,7 @@ model AlcalenDocumentExportJobF24 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3794,7 +3794,7 @@ model AlcalenExperimentAssignmentF25 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3812,7 +3812,7 @@ model AlcalenCommsDeliveryLogF26 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3830,7 +3830,7 @@ model AlcalenEnterpriseScimSyncF27 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3848,7 +3848,7 @@ model AlcalenGraphSyncEntityF28 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3866,7 +3866,7 @@ model AlcalenAudioMediaSessionF29 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3884,7 +3884,7 @@ model AlcalenOcrExtractionJobF30 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3902,7 +3902,7 @@ model AlcalenDeploymentReleaseMetaF31 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3920,7 +3920,7 @@ model AlcalenInstalledExtensionF32 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3938,7 +3938,7 @@ model AlcalenI18nOverrideBundleF33 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3956,7 +3956,7 @@ model AlcalenMobileSyncCursorF34 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3974,7 +3974,7 @@ model AlcalenAutonomousAgentRunF35 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -3992,9 +3992,9 @@ model AlcalenRegionalShardDirectoryF36 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_regional_shard_directory_f36_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_regional_shard_directory_f36")
@@ -4010,9 +4010,9 @@ model AlcalenEcosystemFederationLinkF37 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_ecosystem_federation_links_f37_tenantId_idempotencyKey_")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_ecosystem_federation_links_f37")
@@ -4028,7 +4028,7 @@ model AlcalenWebWorkspaceSessionF38 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4046,7 +4046,7 @@ model AlcalenDesktopSyncStateF39 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4064,11 +4064,11 @@ model AlcalenPlatformIntegrationBindingF40 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_platform_integration_bindings_f40_tenantId_idempotencyK")
   @@index([tenantId, status])
-  @@index([tenantId, updatedAt])
+  @@index([tenantId, updatedAt], map: "alcalen_platform_integration_bindings_f40_tenantId_updatedAt_id")
   @@map("alcalen_platform_integration_bindings_f40")
 }
 
@@ -4082,7 +4082,7 @@ model AlcalenInstantFormConciergeF41 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4100,7 +4100,7 @@ model AlcalenTerritoryRouteRuleF42 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4118,9 +4118,9 @@ model AlcalenWeightedRoundRobinQueueF43 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_weighted_round_robin_queues_f43_tenantId_idempotencyKey")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_weighted_round_robin_queues_f43")
@@ -4136,7 +4136,7 @@ model AlcalenInterviewLoopPlanF44 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4154,7 +4154,7 @@ model AlcalenSchedulingAtomConfigF45 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4172,9 +4172,9 @@ model AlcalenCalendarSyncConnectionF46 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_calendar_sync_connections_f46_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_calendar_sync_connections_f46")
@@ -4190,7 +4190,7 @@ model AlcalenResourceBookingGraphF47 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4208,7 +4208,7 @@ model AlcalenNoShowCardHoldF48 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4226,7 +4226,7 @@ model AlcalenInvoiceNinjaHandoffF49 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4244,7 +4244,7 @@ model AlcalenLiveKitVideoRoomF50 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4262,7 +4262,7 @@ model AlcalenEmailEdgeNegotiatorF51 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4280,9 +4280,9 @@ model AlcalenAttributionUtmCaptureF52 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_attribution_utm_captures_f52_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_attribution_utm_captures_f52")
@@ -4298,9 +4298,9 @@ model AlcalenDynamicCalendarOverlayF53 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_dynamic_calendar_overlays_f53_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_dynamic_calendar_overlays_f53")
@@ -4316,9 +4316,9 @@ model AlcalenSmartWaitlistBackfillF54 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_smart_waitlist_backfills_f54_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_smart_waitlist_backfills_f54")
@@ -4334,7 +4334,7 @@ model AlcalenHipaaZeroPiiMaskF55 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4352,7 +4352,7 @@ model AlcalenPreBookingNdaGateF56 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4370,9 +4370,9 @@ model AlcalenRecurringPackageCreditF57 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_recurring_package_credits_f57_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_recurring_package_credits_f57")
@@ -4388,7 +4388,7 @@ model AlcalenFocusTimeClusteringF58 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4406,9 +4406,9 @@ model AlcalenLiveInstantCallQueueF59 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_live_instant_call_queues_f59_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_live_instant_call_queues_f59")
@@ -4424,7 +4424,7 @@ model AlcalenExecDelegateProxyF60 {
   auditChecksum  String
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, status])
@@ -4444,7 +4444,7 @@ model AlcalenTravelTimezoneOverrideF61 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_travel_timezone_overrides_f61_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_travel_timezone_overrides_f61")
@@ -4462,7 +4462,7 @@ model AlcalenRebacSubteamHierarchyF62 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_rebac_subteam_hierarchies_f62_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_rebac_subteam_hierarchies_f62")
@@ -4480,7 +4480,7 @@ model AlcalenSpamBotBookingShieldF63 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_spam_bot_booking_shields_f63_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_spam_bot_booking_shields_f63")
@@ -4534,7 +4534,7 @@ model AlcalenCollectivePollConsensusF66 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_collective_poll_consensus_f66_tenantId_idempotencyKey_k")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_collective_poll_consensus_f66")
@@ -4552,7 +4552,7 @@ model AlcalenWorkflowTriggerBridgeF67 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_workflow_trigger_bridges_f67_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_workflow_trigger_bridges_f67")
@@ -4660,7 +4660,7 @@ model AlcalenOooAutoReassignHandoffF73 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_ooo_auto_reassign_handoffs_f73_tenantId_idempotencyKey_")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_ooo_auto_reassign_handoffs_f73")
@@ -4678,7 +4678,7 @@ model AlcalenActiveUserFairBillingF74 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_active_user_fair_billing_f74_tenantId_idempotencyKey_ke")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_active_user_fair_billing_f74")
@@ -4696,12 +4696,11 @@ model AlcalenAirGappedEnterpriseKitF75 {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, idempotencyKey], map: "alcalen_air_gapped_enterprise_kits_f75_tenantId_idempotencyKey_")
   @@index([tenantId, status])
   @@index([tenantId, updatedAt])
   @@map("alcalen_air_gapped_enterprise_kits_f75")
 }
-
 
 model AlcalenMobilePwaHostF76 {
   id             String    @id @default(cuid())
@@ -4709,12 +4708,13 @@ model AlcalenMobilePwaHostF76 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f76_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f76_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f76_tenant_status_idx")
   @@map("alcalen_mobile_pwa_host_f76")
 }
@@ -4725,12 +4725,13 @@ model AlcalenOutcomeCaptureF77 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f77_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f77_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f77_tenant_status_idx")
   @@map("alcalen_outcome_capture_f77")
 }
@@ -4741,12 +4742,13 @@ model AlcalenMigratorF78 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f78_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f78_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f78_tenant_status_idx")
   @@map("alcalen_migrator_f78")
 }
@@ -4757,12 +4759,13 @@ model AlcalenAiModelResearchF79 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f79_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f79_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f79_tenant_status_idx")
   @@map("alcalen_ai_model_research_f79")
 }
@@ -4773,12 +4776,24 @@ model AlcalenAutonomousNlF80 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f80_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f80_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f80_tenant_status_idx")
   @@map("alcalen_autonomous_nl_f80")
+}
+
+model AlcalenCreateReceipt {
+  tenantId       String   @map("tenant_id")
+  featureKey     String   @map("feature_key")
+  idempotencyKey String   @map("idempotency_key")
+  requestHash    String   @map("request_hash")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@id([tenantId, featureKey, idempotencyKey])
+  @@map("alcalen_create_receipts")
 }
