@@ -15,8 +15,8 @@ const RRF_K = 60;
 
 const aiReschedulerCreateSchema = z.object({
   bookingUid: z.string().min(3),
-  naturalLanguagePrompt: z.string().min(5).max(1000),
-  timezone: z.string().min(2),
+  naturalLanguagePrompt: z.string().trim().min(5).max(1000),
+  timezone: z.string().trim().min(2).max(80).refine(validTimezone, "Unknown IANA time zone"),
   candidateSlots: z
     .array(
       z.object({
@@ -26,7 +26,11 @@ const aiReschedulerCreateSchema = z.object({
       })
     )
     .min(1)
-    .max(100),
+    .max(100)
+    .refine(
+      (slots) => new Set(slots.map((s) => Date.parse(s.slotIso))).size === slots.length,
+      "Duplicate candidate instant"
+    ),
   idempotencyKey: z.string().min(4).optional(),
   queryNodes: z.array(z.string()).optional(),
   queryEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -35,7 +39,7 @@ const aiReschedulerCreateSchema = z.object({
 const aiReschedulerUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "RESCHEDULED", "REJECTED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "REJECTED", "DEGRADED_FALLBACK"]).optional(),
 });
 
 type AiReschedulerCreateInput = z.infer<typeof aiReschedulerCreateSchema>;
@@ -60,6 +64,27 @@ interface RankedCandidateSlot {
   rrfScore: number;
 }
 
+function validTimezone(zone: string) {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone });
+    return !/^[+-]/.test(zone);
+  } catch {
+    return false;
+  }
+}
+function needsClarification(slots: AiReschedulerCreateInput["candidateSlots"], timeZone: string) {
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const local = slots.map((s) => format.format(new Date(s.slotIso)));
+  return new Set(local).size !== local.length;
+}
 function redactPromptPii(rawPrompt: string): string {
   return rawPrompt
     .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]")
@@ -82,7 +107,7 @@ function rankCandidateSlotsByRrf(slots: AiReschedulerCreateInput["candidateSlots
       semanticRank: slot.semanticRank,
       rrfScore: Number((1 / (RRF_K + slot.lexicalRank) + 1 / (RRF_K + slot.semanticRank)).toFixed(8)),
     }))
-    .sort((a, b) => b.rrfScore - a.rrfScore || a.slotIso.localeCompare(b.slotIso));
+    .sort((a, b) => b.rrfScore - a.rrfScore || Date.parse(a.slotIso) - Date.parse(b.slotIso));
 
   const best = rankedSlots[0];
   return {
@@ -125,8 +150,9 @@ function createAiReschedulerPrismaRouteHandlers(deps: AiReschedulerPrismaDeps) {
       return {
         bookingUid: input.bookingUid,
         timezone: input.timezone,
-        naturalLanguagePrompt: sanitizedPrompt,
-        sanitizedPrompt,
+        approvalState: needsClarification(input.candidateSlots, input.timezone)
+          ? "CLARIFY_TIME"
+          : "NEEDS_APPROVAL",
         candidateCount: input.candidateSlots.length,
         bestSlotIso: ranking.bestSlotIso,
         bestRrfScore: ranking.bestRrfScore,
@@ -139,6 +165,7 @@ function createAiReschedulerPrismaRouteHandlers(deps: AiReschedulerPrismaDeps) {
 }
 
 export {
+  needsClarification,
   aiReschedulerCreateSchema,
   aiReschedulerUpdateSchema,
   createAiReschedulerPrismaRouteHandlers,

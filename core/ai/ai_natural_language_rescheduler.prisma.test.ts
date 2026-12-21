@@ -235,7 +235,7 @@ describe("R18-F06 AI Natural-Language Rescheduler — Live Prisma & Route Suite"
       new Request(ROUTE_URL, {
         method: "PATCH",
         headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdJson.data.id, expectedVersion: 99, status: "RESCHEDULED" }),
+        body: JSON.stringify({ id: createdJson.data.id, expectedVersion: 99, status: "REJECTED" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -244,7 +244,7 @@ describe("R18-F06 AI Natural-Language Rescheduler — Live Prisma & Route Suite"
       new Request(ROUTE_URL, {
         method: "PATCH",
         headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdJson.data.id, expectedVersion: 1, status: "RESCHEDULED" }),
+        body: JSON.stringify({ id: createdJson.data.id, expectedVersion: 1, status: "REJECTED" }),
       })
     );
     expect(updated.status).toBe(200);
