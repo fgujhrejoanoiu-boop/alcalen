@@ -44,7 +44,7 @@ async function setup() {
       })
     );
   }
-  return { input, member, tenantId, call };
+  return { input, member, tenantId, call, subject, team };
 }
 beforeAll(() => {
   if (!runtimeEnv.DATABASE_URL || runtimeEnv.DATABASE_URL !== runtimeEnv.ALCALEN_TEST_DATABASE_URL)
@@ -85,4 +85,34 @@ it("rechecks membership even with an unexpired signed token and existing receipt
   await prisma.membership.update({ where: { id: member.id }, data: { accepted: false } });
   expect((await call(primary, "GET")).status).toBe(403);
   expect((await call(alias, "POST", input, key)).status).toBe(403);
+});
+
+it("checks the target membership and role on an identical retry", async () => {
+  const { input, call, subject, team, tenantId } = await setup();
+  const key = randomUUID();
+  expect((await call(primary, "POST", input, key)).status).toBe(201);
+  const where = { userId_teamId: { userId: subject.id, teamId: team.id } };
+  await prisma.membership.update({ where, data: { role: "ADMIN" } });
+  expect((await call(alias, "POST", input, key)).status).toBe(409);
+  await prisma.membership.update({ where, data: { accepted: false } });
+  expect((await call(primary, "POST", input, key)).status).toBe(403);
+  expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(1);
+});
+it("invalidates grant proofs on revocation, including duplicate POSTs", async () => {
+  const { input, call, tenantId } = await setup();
+  const key = randomUUID();
+  const { id } = (await (await call(primary, "POST", input, key)).json()).data;
+  const revoke = (expectedVersion: number) =>
+    call(alias, "PATCH", { id, expectedVersion, status: "REVOKED" });
+  const revoked = await revoke(1);
+  expect(revoked.status).toBe(200);
+  const row = (await (await call(primary, "GET", undefined, key, "?id=" + id)).json()).data;
+  expect(JSON.parse(row.payloadJson)).toMatchObject({
+    grantedRelations: [],
+    consistencyToken: null,
+    zedTokenProof: null,
+  });
+  expect((await revoke(2)).status).toBe(409);
+  expect((await call(alias, "POST", input, key)).status).toBe(409);
+  expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(2);
 });

@@ -8,6 +8,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -68,7 +69,38 @@ function evaluateRebacPermission(grantedRelation: RebacRelation, requiredRelatio
 }
 
 function createR22RebacPrismaRouteHandlers(deps: R22RebacPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class GrantRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (result.deduplicated) {
+        if (result.record.status === "REVOKED" || !params.prepare)
+          throw new AlcalenDomainInvariantError(409, "REVOKED_GRANT", "Grant unavailable");
+        const previous = JSON.parse(result.record.payloadJson);
+        const current = await params.prepare();
+        if (!previous.consistencyToken || previous.consistencyToken !== current.consistencyToken)
+          throw new AlcalenDomainInvariantError(
+            409,
+            "STALE_CONSISTENCY_TOKEN",
+            "Refresh permissions before retrying"
+          );
+      }
+      return result;
+    }
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (current.status === "REVOKED") return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: { grantedRelations: [], consistencyToken: null, zedTokenProof: null },
+      });
+    }
+  }
+  const repository = new GrantRepository(
     "R18-F09",
     deps.prisma.alcalenAuthF09State,
     deps.prisma.alcalenUsageLedger
