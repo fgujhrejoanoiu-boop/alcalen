@@ -12,7 +12,7 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const repCapacitySchema = z.object({
-  repId: z.string().min(1).max(64),
+  repId: z.string().trim().min(1).max(64),
   weight: z.number().min(0.1).max(10),
   activeLoad: z.number().int().min(0).max(500),
   maxCapacity: z.number().int().min(1).max(500),
@@ -21,7 +21,11 @@ const repCapacitySchema = z.object({
 
 const weightedRoundRobinCreateSchema = z.object({
   queueName: z.string().min(1).max(128),
-  reps: z.array(repCapacitySchema).min(1).max(50),
+  reps: z
+    .array(repCapacitySchema)
+    .min(1)
+    .max(50)
+    .refine((v) => v.length === new Set(v.map((r) => r.repId)).size, "Duplicate representative"),
   isolationLevel: z.enum(["serializable", "advisory_lock"]).default("advisory_lock"),
   doubleBookingCount: z.number().int().min(0).max(100).default(0),
   idempotencyKey: z.string().min(4).optional(),
@@ -66,7 +70,7 @@ function selectNextWeightedRep(reps: readonly RepCapacityInput[]): {
   for (let i = 1; i < eligible.length; i += 1) {
     const candidate = eligible[i];
     const score = candidate.activeLoad / Math.max(0.1, candidate.weight * candidate.rampFactor);
-    if (score < bestScore) {
+    if (score < bestScore || (score === bestScore && candidate.repId < best.repId)) {
       best = candidate;
       bestScore = score;
     }

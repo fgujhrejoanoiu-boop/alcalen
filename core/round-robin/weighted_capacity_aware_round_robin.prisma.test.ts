@@ -297,3 +297,10 @@ describe("R18-F43 Weighted & Capacity-Aware Round-Robin Prisma Route Handlers", 
     expect(cycleRes.status).toBe(400);
   });
 });
+
+it("breaks utilization ties consistently and excludes reduced capacity", () => {
+  const rep = { repId: "b", weight: 1, activeLoad: 1, maxCapacity: 2, rampFactor: 1 };
+  const list = [rep, { ...rep, repId: "a" }, { ...rep, repId: "0", rampFactor: 0.5 }];
+  expect(selectNextWeightedRep(list).selectedRepId).toBe("a");
+  expect(selectNextWeightedRep(list.reverse()).selectedRepId).toBe("a");
+});
