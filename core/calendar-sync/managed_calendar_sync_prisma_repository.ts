@@ -36,7 +36,9 @@ const managedCalendarSyncUpdateSchema = z.object({
   status: z.enum(["ACTIVE", "PAUSED", "BACKOFF_THROTTLED", "DEGRADED_FALLBACK"]).optional(),
   webhookDeltaLatencyMs: z.number().int().min(1).max(60_000).optional(),
   providerRateLimitHits: z.number().int().min(0).max(50).optional(),
-  syncCursor: z.string().min(1).max(256).optional(),
+  syncCursor: z.string().trim().min(1).max(256).optional(),
+  oauthAccessToken: z.never().optional(),
+  workerPoolShard: z.never().optional(),
 });
 
 type ManagedCalendarSyncCreateInput = z.infer<typeof managedCalendarSyncCreateSchema>;
@@ -105,8 +107,59 @@ function computeAdaptiveBackoffPlan(
   };
 }
 
+function calendarDigest(tenantId: string, provider: string, email: string, shard: string, cursor: string) {
+  return createHash("sha256")
+    .update(JSON.stringify([tenantId, provider, email.toLowerCase(), shard, cursor]))
+    .digest("hex");
+}
+class SyncRepository extends PrismaAlcalenStateRepository {
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const row = await this.findActiveById(params.tenantId, params.id);
+    if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+    const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (row.version !== params.expectedVersion) return conflict;
+    const current = JSON.parse(row.payloadJson);
+    const hits = Number(params.payload.providerRateLimitHits ?? current.providerRateLimitHits);
+    const latency = Number(params.payload.webhookDeltaLatencyMs ?? current.webhookDeltaLatencyMs);
+    const cursor = String(params.payload.syncCursor ?? current.syncCursor);
+    const plan = computeAdaptiveBackoffPlan(hits, latency);
+    if (params.status === "BACKOFF_THROTTLED" && !plan.adaptiveBackoffActive) return conflict;
+    const state = params.status ?? row.status;
+    const paused = state === "PAUSED" || state === "DEGRADED_FALLBACK";
+    const nextAction =
+      current.providerStatus === undefined
+        ? current.nextAction
+        : retryPolicy(current.providerStatus, current.retryAfterSec, hits);
+    if (
+      params.payload.syncCursor !== undefined &&
+      (paused || plan.adaptiveBackoffActive || (nextAction && nextAction.action !== "CONTINUE"))
+    )
+      return conflict;
+    return super.updateWithOptimisticLock({
+      ...params,
+      status: paused ? state : plan.recommendedState,
+      payload: {
+        ...params.payload,
+        adaptiveBackoffMs: plan.backoffMs,
+        adaptiveBackoffActive: plan.adaptiveBackoffActive,
+        slaWithin3sDelta: plan.slaWithin3sDelta,
+        recommendedState: plan.recommendedState,
+        nextAction,
+        syncDigest: calendarDigest(
+          params.tenantId,
+          current.provider,
+          current.accountEmail,
+          current.workerPoolShard,
+          cursor
+        ),
+      },
+    });
+  }
+}
 function createManagedCalendarSyncPrismaRouteHandlers(deps: ManagedCalendarSyncPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  const repository = new SyncRepository(
     "R18-F46",
     deps.prisma.alcalenCalendarSyncConnectionF46,
     deps.prisma.alcalenUsageLedger
@@ -135,12 +188,18 @@ function createManagedCalendarSyncPrismaRouteHandlers(deps: ManagedCalendarSyncP
         input.providerRateLimitHits,
         input.webhookDeltaLatencyMs
       );
-      const syncDigest = createHash("sha256")
-        .update(`${input.provider}|${input.accountEmail}|${input.workerPoolShard}|${input.syncCursor}`)
-        .digest("hex");
+      const syncDigest = calendarDigest(
+        actor.tenantId,
+        input.provider,
+        input.accountEmail,
+        input.workerPoolShard,
+        input.syncCursor
+      );
 
       return {
         provider: input.provider,
+        providerStatus: input.providerStatus,
+        retryAfterSec: input.retryAfterSec,
         accountEmail: input.accountEmail,
         workerPoolShard: input.workerPoolShard,
         encryptedOAuth,

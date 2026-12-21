@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { createManagedCalendarSyncPrismaRouteHandlers } from "../../../../../../../core/calendar-sync/managed_calendar_sync_prisma_repository";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f46", createManagedCalendarSyncPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f46", (deps) =>
+    createManagedCalendarSyncPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {
