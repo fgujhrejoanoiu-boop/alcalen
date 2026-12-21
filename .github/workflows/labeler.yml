@@ -1,83 +1,83 @@
-name: "Pull Request Labeler"
+name: Pull Request Labeler
+
 on:
-  pull_request_target:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
+    inputs:
+      number:
+        description: Open pull request number to label
+        type: number
+        required: true
+
+permissions: {}
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: pr-labels-${{ github.event.pull_request.number || inputs.number }}
   cancel-in-progress: true
+
 jobs:
   labeler:
+    # Fork PRs receive read-only tokens. A maintainer can dispatch from the default branch.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]') ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
     permissions:
       contents: read
-      pull-requests: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/labeler@v5
-        with:
-          repo-token: "${{ secrets.GITHUB_TOKEN }}"
-  apply-labels-from-issue:
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: none
       issues: read
       pull-requests: write
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.number }}
     steps:
-      - name: Apply labels from linked issue to PR
-        uses: actions/github-script@v7
+      - name: Check the target PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state')
+          [[ "$state" == open ]]
+      - name: Apply path labels from the trusted base
+        uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v6
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            async function getLinkedIssues(owner, repo, prNumber) {
-              const query = `query GetLinkedIssues($owner: String!, $repo: String!, $prNumber: Int!) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $prNumber) {
-                    closingIssuesReferences(first: 10) {
-                      nodes {
-                        number
-                        labels(first: 10) {
-                          nodes {
-                            name
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }`;
+          pr-number: ${{ env.PR_NUMBER }}
+      - name: Copy linked issue labels without executing PR code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
 
-              const variables = {
-                owner: owner,
-                repo: repo,
-                prNumber: prNumber,
-              };
-
-              const result = await github.graphql(query, variables);
-              return result.repository.pullRequest.closingIssuesReferences.nodes;
-            }
-
-            const pr = context.payload.pull_request;
-            const linkedIssues = await getLinkedIssues(
-              context.repo.owner,
-              context.repo.repo,
-              pr.number
-            );
-
-            const labelsToAdd = new Set();
-            for (const issue of linkedIssues) {
-              if (issue.labels && issue.labels.nodes) {
-                for (const label of issue.labels.nodes) {
-                  labelsToAdd.add(label.name);
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner, name = repo.split("/")
+          number = os.environ["PR_NUMBER"]
+          query = """
+          query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
+            repository(owner:$owner, name:$name) {
+              pullRequest(number:$number) {
+                closingIssuesReferences(first:50, after:$endCursor) {
+                  nodes { repository { nameWithOwner } labels(first:100) { nodes { name } } }
+                  pageInfo { hasNextPage endCursor }
                 }
               }
             }
-
-            if (labelsToAdd.size) {
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: pr.number,
-                labels: Array.from(labelsToAdd),
-              });
-            }
+          }"""
+          args = ["gh", "api", "graphql", "--paginate", "--slurp", "-f", "query="+query,
+                  "-f", "owner="+owner, "-f", "name="+name, "-F", "number="+number]
+          pages = json.loads(subprocess.check_output(args))
+          labels = set()
+          for page in pages:
+              issues = page["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+              for issue in issues:
+                  if issue["repository"]["nameWithOwner"] == repo:
+                      labels.update(label["name"] for label in issue["labels"]["nodes"])
+          if labels:
+              subprocess.run(["gh", "api", "--method", "POST", "repos/"+repo+"/issues/"+number+"/labels",
+                              "--input", "-", "--silent"], input=json.dumps({"labels": sorted(labels)}),
+                             text=True, check=True)
+          PY
