@@ -24,9 +24,12 @@ const ociImageDigestSchema = z
 const sovereignDeployStatusSchema = z.enum(["ACTIVE", "RECONCILED", "ROLLED_BACK", "DEGRADED_FALLBACK"]);
 
 const sovereignDeployCreateSchema = z.object({
-  clusterRegion: z.string().min(2),
-  helmChartVersion: z.string().min(1),
-  ociImageDigests: z.array(ociImageDigestSchema).min(1),
+  clusterRegion: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{1,126}$/),
+  helmChartVersion: z
+    .string()
+    .max(128)
+    .regex(/^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/),
+  ociImageDigests: z.array(ociImageDigestSchema).min(1).max(256),
   airGappedMode: z.boolean().default(true),
   coldBootSeconds: z.number().min(0),
   idempotencyKey: z.string().min(4).optional(),
@@ -66,7 +69,7 @@ interface SovereignDeployPrismaDeps {
 }
 
 function computeAirGappedBundleDigest(params: AirGappedBundleDigestInput): string {
-  const sortedDigests = [...new Set(params.ociImageDigests)].sort();
+  const sortedDigests = Array.from(new Set(params.ociImageDigests)).sort();
   const canonical = [
     `feature:${FEATURE_ID}`,
     `contract:${CONTRACT_VERSION}`,
@@ -85,7 +88,7 @@ function buildSovereignDeployManifest(
   degraded: boolean,
   signingSecret?: string
 ): Record<string, unknown> {
-  const sortedDigests = [...new Set(input.ociImageDigests)].sort();
+  const sortedDigests = Array.from(new Set(input.ociImageDigests)).sort();
   const bundleManifestDigest = computeAirGappedBundleDigest({
     tenantId,
     clusterRegion: input.clusterRegion,
