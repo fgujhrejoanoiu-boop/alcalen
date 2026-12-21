@@ -40,7 +40,7 @@ const sovereignDeployCreateSchema = z.object({
 const sovereignDeployUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: sovereignDeployStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   coldBootSeconds: z.number().min(0).optional(),
 });
 
@@ -119,7 +119,24 @@ function buildSovereignDeployManifest(
 }
 
 function createSovereignDeployPrismaRouteHandlers(deps: SovereignDeployPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const measurement = params.payload.coldBootSeconds;
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 90 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     FEATURE_ID,
     deps.prisma.alcalenDeploymentReleaseMetaF31,
     deps.prisma.alcalenUsageLedger

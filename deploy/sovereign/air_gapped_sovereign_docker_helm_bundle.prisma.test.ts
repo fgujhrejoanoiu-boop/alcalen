@@ -330,7 +330,7 @@ describe("R18-F31 Air-Gapped Sovereign Docker/Helm Bundle Prisma Route Suite", (
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { ...bearer("tenant-sov-1", ["operator"]), "content-type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ROLLED_BACK" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ACTIVE" }),
       })
     );
     expect(conflictRes.status).toBe(409);
@@ -342,7 +342,7 @@ describe("R18-F31 Air-Gapped Sovereign Docker/Helm Bundle Prisma Route Suite", (
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "RECONCILED",
+          status: "ACTIVE",
           coldBootSeconds: 58,
         }),
       })

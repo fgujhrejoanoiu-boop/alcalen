@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/air-gapped-sovereign-docker-helm-bundle/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/sovereign-deploy/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F31",
   ["air-gapped-sovereign-docker-helm-bundle", primary],
   ["sovereign-deploy", alias],
@@ -29,5 +30,19 @@ verifyFeatureRoutes(
       [{ helmChartVersion: "nightly" }, 400],
       [{ clusterRegion: "../cluster" }, 400],
     ],
+  },
+  {
+    "recomputes coldBootSeconds compliance without accepting unauthorized outcomes": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "RECONCILED" }, 400);
+      await patch(row, { status: "ROLLED_BACK" }, 400);
+      const passing = await patch(row, { coldBootSeconds: 89 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+      const breached = await patch(passing, { coldBootSeconds: 90 });
+      expect(JSON.parse(breached.payloadJson).slaCompliant).toBe(false);
+    },
   }
 );
