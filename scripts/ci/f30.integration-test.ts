@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/neural-ocr/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/r34-neural-ocr-r43-attachment-ingestion/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F30",
   ["neural-ocr", primary],
   ["r34-neural-ocr-r43-attachment-ingestion", alias],
@@ -29,5 +30,16 @@ verifyFeatureRoutes(
       [{ mimeType: "image/png" }, 400],
       [{ attachmentName: "../untrusted.pdf" }, 400],
     ],
+  },
+  {
+    "recomputes msPerPage compliance without accepting unauthorized outcomes": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "PARSED" }, 400);
+      await patch(row, { status: "ESCALATED_VLM" }, 400);
+      const passing = await patch(row, { msPerPage: 179 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+      const breached = await patch(passing, { msPerPage: 180 });
+      expect(JSON.parse(breached.payloadJson).slaCompliant).toBe(false);
+    },
   }
 );

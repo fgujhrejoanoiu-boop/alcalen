@@ -77,7 +77,7 @@ const r34NeuralOcrCreateSchema = z
 const r34NeuralOcrUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: ocrJobStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   msPerPage: z.number().min(0).optional(),
 });
 
@@ -183,7 +183,24 @@ function buildOcrExtractionPayload(
 }
 
 function createR34NeuralOcrPrismaRouteHandlers(deps: R34NeuralOcrPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const measurement = params.payload.msPerPage;
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 180 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F30",
     deps.prisma.alcalenOcrExtractionJobF30,
     deps.prisma.alcalenUsageLedger
