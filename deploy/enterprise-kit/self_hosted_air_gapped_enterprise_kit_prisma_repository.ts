@@ -1,6 +1,7 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch15PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
@@ -13,12 +14,30 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const airGappedEnterpriseKitCreateSchema = z.object({
-  releaseTag: z.string().min(3),
+  releaseTag: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{2,126}$/),
   targetRuntime: z.enum(["helm_k8s", "docker_compose", "openshift", "nomad"]),
-  offlineRegistryUrl: z.string().min(4),
+  offlineRegistryUrl: z
+    .string()
+    .url()
+    .refine((v) => {
+      try {
+        const url = new URL(v);
+        return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+      } catch {
+        return false;
+      }
+    }, "Expected credential-free HTTPS registry"),
+  releaseEvidence: z
+    .object({
+      artifactSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      sbomSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      signature: z.string().regex(/^[a-f0-9]{128}$/),
+    })
+    .strict()
+    .optional(),
   sbomFormat: z.enum(["spdx_json", "cyclonedx_json"]).default("cyclonedx_json"),
   fips140Mode: z.boolean().default(true),
-  zeroExternalEgressVerified: z.boolean().default(true),
+  zeroExternalEgressVerified: z.boolean().default(false),
   licenseKeyRaw: z.string().min(8).optional(),
   idempotencyKey: z.string().min(4).optional(),
   kitNodes: z.array(z.string()).optional(),
@@ -28,8 +47,8 @@ const airGappedEnterpriseKitCreateSchema = z.object({
 const airGappedEnterpriseKitUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "VERIFIED", "DEPLOYED", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  zeroExternalEgressVerified: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  zeroExternalEgressVerified: z.never().optional(),
 });
 
 type AirGappedEnterpriseKitCreateInput = z.infer<typeof airGappedEnterpriseKitCreateSchema>;
@@ -51,27 +70,65 @@ interface EnterpriseKitManifestEvaluation {
   airGapCompliant: boolean;
   licenseKeyHash: string | null;
   kitManifestDigest: string;
-  cosignBundleSignature: string;
+  manifestHmac: string;
 }
 
+function releaseStatement(tenantId: string, input: AirGappedEnterpriseKitCreateInput): Buffer {
+  return Buffer.from(
+    JSON.stringify([
+      "airgap.release.v1",
+      tenantId,
+      input.releaseTag,
+      input.targetRuntime,
+      input.offlineRegistryUrl,
+      input.sbomFormat,
+      input.fips140Mode,
+      input.zeroExternalEgressVerified,
+      input.releaseEvidence?.artifactSha256,
+      input.releaseEvidence?.sbomSha256,
+    ])
+  );
+}
+function verifyRelease(
+  tenantId: string,
+  input: AirGappedEnterpriseKitCreateInput,
+  key = runtimeEnv.ALCALEN_RELEASE_PUBLIC_KEY
+): boolean {
+  if (!key || !input.releaseEvidence) return false;
+  try {
+    const publicKey = createPublicKey(key);
+    return (
+      publicKey.asymmetricKeyType === "ed25519" &&
+      verify(
+        null,
+        releaseStatement(tenantId, input),
+        publicKey,
+        Buffer.from(input.releaseEvidence.signature, "hex")
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 function evaluateEnterpriseKitManifest(
   tenantId: string,
   input: AirGappedEnterpriseKitCreateInput,
   signingSecret: string
 ): EnterpriseKitManifestEvaluation {
-  const airGapCompliant = input.zeroExternalEgressVerified && input.fips140Mode;
+  const airGapCompliant =
+    input.zeroExternalEgressVerified && input.fips140Mode && verifyRelease(tenantId, input);
   const licenseKeyHash = input.licenseKeyRaw
     ? createHmac("sha256", signingSecret).update(`${tenantId}|${input.licenseKeyRaw}`).digest("hex")
     : null;
-  const canonical = `${tenantId}|${input.releaseTag}|${input.targetRuntime}|${input.offlineRegistryUrl}|${input.sbomFormat}|${String(input.fips140Mode)}|${String(input.zeroExternalEgressVerified)}|${licenseKeyHash ?? "none"}`;
+  const canonical = JSON.stringify([releaseStatement(tenantId, input).toString("utf8"), licenseKeyHash]);
   const kitManifestDigest = createHash("sha256").update(canonical).digest("hex");
-  const cosignBundleSignature = createHmac("sha256", signingSecret).update(kitManifestDigest).digest("hex");
+  const manifestHmac = createHmac("sha256", signingSecret).update(kitManifestDigest).digest("hex");
 
   return {
     airGapCompliant,
     licenseKeyHash,
     kitManifestDigest,
-    cosignBundleSignature,
+    manifestHmac,
   };
 }
 
@@ -98,11 +155,13 @@ function buildEnterpriseKitPayload(
     offlineRegistryUrl: input.offlineRegistryUrl,
     sbomFormat: input.sbomFormat,
     fips140Mode: input.fips140Mode,
-    zeroExternalEgressVerified: input.zeroExternalEgressVerified,
-    airGapCompliant: evaluation.airGapCompliant,
+    zeroExternalEgressVerified: evaluation.airGapCompliant,
+    releaseEvidence: input.releaseEvidence,
+    reportedZeroEgress: input.zeroExternalEgressVerified,
+    airGapCompliant: !degraded && evaluation.airGapCompliant,
     licenseKeyHash: evaluation.licenseKeyHash,
     kitManifestDigest: evaluation.kitManifestDigest,
-    cosignBundleSignature: evaluation.cosignBundleSignature,
+    manifestHmac: evaluation.manifestHmac,
     degradedFallback: degraded,
   };
 }
@@ -136,6 +195,8 @@ export {
   airGappedEnterpriseKitCreateSchema,
   airGappedEnterpriseKitUpdateSchema,
   createAirGappedEnterpriseKitPrismaRouteHandlers,
+  releaseStatement,
+  verifyRelease,
   evaluateEnterpriseKitManifest,
   verifyEnterpriseBundleSignature,
 };

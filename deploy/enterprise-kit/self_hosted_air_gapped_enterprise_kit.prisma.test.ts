@@ -166,13 +166,14 @@ describe("R18-F75 Self-Hosted Air-Gapped Enterprise Kit Prisma Route", () => {
     const payload = JSON.parse(created.data.payloadJson) as Record<string, unknown>;
     expect(payload.featureId).toBe("R18-F75");
     expect(payload.contractVersion).toBe("internal.core.v1");
-    expect(payload.airGapCompliant).toBe(true);
+    expect(payload.airGapCompliant).toBe(false);
+    expect(payload.zeroExternalEgressVerified).toBe(false);
     expect(payload.licenseKeyHash).toBe(expectedLicenseHash);
     expect(payload.licenseKeyRaw).toBeUndefined();
     const expectedSignature = createHmac("sha256", SIGNING_SECRET)
       .update(String(payload.kitManifestDigest))
       .digest("hex");
-    expect(payload.cosignBundleSignature).toBe(expectedSignature);
+    expect(payload.manifestHmac).toBe(expectedSignature);
     expect(ledger).toHaveLength(1);
 
     const replayRes = await handlers.POST(
@@ -201,7 +202,7 @@ describe("R18-F75 Self-Hosted Air-Gapped Enterprise Kit Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/air-gapped-enterprise-kit", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "DEPLOYED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "REVOKED" }),
       })
     );
     expect(patchRes.status).toBe(200);
