@@ -207,7 +207,44 @@ function buildFeatureFlagEvaluationPayload(
 }
 
 function createR16FeatureFlagsPrismaRouteHandlers(deps: R16FeatureFlagsPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ARCHIVED") return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      const status = params.status ?? row.status;
+      const disabled = status === "ARCHIVED" || status === "KILLED" || status === "PAUSED";
+      if (disabled && params.payload.killSwitchEnabled === false) return conflict;
+      if (
+        status === "ROLLED_OUT" &&
+        (params.payload.killSwitchEnabled === true ||
+          (params.payload.rolloutPercentage !== undefined && params.payload.rolloutPercentage !== 100))
+      )
+        return conflict;
+      const parsed = r16FeatureFlagCreateSchema.safeParse({
+        ...prior,
+        ...params.payload,
+        ...(disabled ? { killSwitchEnabled: true } : {}),
+        ...(status === "ROLLED_OUT" ? { killSwitchEnabled: false, rolloutPercentage: 100 } : {}),
+      });
+      if (!parsed.success) return conflict;
+      if (prior.killSwitchEnabled && status === "ROLLED_OUT" && params.payload.killSwitchEnabled !== false)
+        return conflict;
+      const payload = buildFeatureFlagEvaluationPayload(
+        parsed.data,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F25",
     deps.prisma.alcalenExperimentAssignmentF25,
     deps.prisma.alcalenUsageLedger

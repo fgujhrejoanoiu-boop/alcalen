@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/feature-flags/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/r16-feature-flags-controlled-rollout-sdk/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F25",
   ["feature-flags", primary],
   ["r16-feature-flags-controlled-rollout-sdk", alias],
@@ -37,5 +38,32 @@ verifyFeatureRoutes(
         400,
       ],
     ],
+  },
+  {
+    "kill and restore preserve bucket identity without reviving an archived flag": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      const before = JSON.parse(row.payloadJson);
+      const off = await patch(row, { status: "KILLED" });
+      const current = JSON.parse(off.payloadJson);
+      expect(current).toMatchObject({
+        assignedVariant: "control",
+        killSwitchApplied: true,
+        inRollout: false,
+        bucket: before.bucket,
+      });
+      expect(current.evaluationManifestDigest).not.toBe(before.evaluationManifestDigest);
+      await patch(off, { status: "ROLLED_OUT" }, 409);
+      const on = await patch(off, { status: "ROLLED_OUT", killSwitchEnabled: false });
+      expect(JSON.parse(on.payloadJson)).toMatchObject({
+        assignedVariant: before.assignedVariant,
+        inRollout: true,
+        bucket: before.bucket,
+      });
+      const archived = await patch(on, { status: "ARCHIVED" });
+      await patch(archived, { status: "ACTIVE" }, 409);
+    },
   }
 );
