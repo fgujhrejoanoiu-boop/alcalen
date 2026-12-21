@@ -20,10 +20,17 @@ const ALLOWED_CAPABILITIES = new Set([
 ]);
 
 const pluginRuntimeCreateSchema = z.object({
-  extensionId: z.string().min(2).max(128),
-  versionSemver: z.string().min(3).max(32),
+  extensionId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$/),
+  versionSemver: z
+    .string()
+    .max(64)
+    .regex(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/),
   hookEvent: z.enum(["booking.created", "booking.rescheduled", "booking.cancelled", "slot.evaluated"]),
-  requestedCapabilities: z.array(z.string().min(2).max(64)).min(1).max(20),
+  requestedCapabilities: z
+    .array(z.string().regex(/^[a-z0-9][a-z0-9_:-]{1,63}$/))
+    .min(1)
+    .max(20)
+    .refine((v) => v.length === new Set(v).size, "Duplicate capability"),
   memoryLimitMb: z.number().int().min(16).max(256).default(64),
   coldStartMs: z.number().min(0).max(500).default(11),
   idempotencyKey: z.string().min(4).optional(),
@@ -58,7 +65,7 @@ function evaluateCapabilityManifest(requested: readonly string[]): {
   deniedCapabilities: string[];
   sandboxPolicyStatus: "SANDBOX_SAFE" | "RESTRICTED_DENIED";
 } {
-  const uniqueRequested = [...new Set(requested)];
+  const uniqueRequested = Array.from(new Set(requested));
   const grantedCapabilities: string[] = [];
   const deniedCapabilities: string[] = [];
   for (const cap of uniqueRequested) {
@@ -99,10 +106,17 @@ function createPluginRuntimePrismaRouteHandlers(deps: PluginRuntimePrismaDeps) {
       input.hookNodes && input.hookEdges ? { nodes: input.hookNodes, edges: input.hookEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
       const capabilityEval = evaluateCapabilityManifest(input.requestedCapabilities);
-      const hookExecutionAllowed = capabilityEval.deniedCapabilities.length === 0;
+      const hookExecutionAllowed = !degraded && capabilityEval.deniedCapabilities.length === 0;
       const manifestDigest = createHash("sha256")
         .update(
-          `${actor.tenantId}:${input.extensionId}:${input.versionSemver}:${capabilityEval.grantedCapabilities.join(",")}`
+          JSON.stringify([
+            actor.tenantId,
+            input.extensionId,
+            input.versionSemver,
+            input.hookEvent,
+            input.memoryLimitMb,
+            capabilityEval.grantedCapabilities,
+          ])
         )
         .digest("hex");
       const hookSignature = createHmac("sha256", deps.signingSecret)
