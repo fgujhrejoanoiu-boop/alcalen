@@ -113,13 +113,23 @@ function buildDynamicSeatingClassPayload(
 
 function createDynamicSeatingClassPrismaRouteHandlers(deps: DynamicSeatingClassPrismaDeps) {
   class SnapshotRepository extends PrismaAlcalenStateRepository {
+    override createOrDeduplicate(params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]) {
+      if (params.status === "ACTIVE" && params.payload.soldOut === true)
+        return super.createOrDeduplicate({ ...params, status: "SOLD_OUT" });
+      return super.createOrDeduplicate(params);
+    }
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
       const current = await this.findActiveById(params.tenantId, params.id);
       if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
       const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (current.version !== params.expectedVersion) return conflict;
+      if (
+        current.version !== params.expectedVersion ||
+        current.status === "COMPLETED" ||
+        current.status === "CANCELLED"
+      )
+        return conflict;
       const prior = JSON.parse(current.payloadJson);
       const merged = dynamicSeatingClassCreateSchema.safeParse({ ...prior, ...params.payload });
       if (!merged.success) return conflict;
