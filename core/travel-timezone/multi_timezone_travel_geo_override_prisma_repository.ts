@@ -11,33 +11,77 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const travelTimezoneOverrideCreateSchema = z.object({
-  hostUserId: z.string().min(2).max(128),
-  homeTimezone: z.string().min(2).max(64),
-  travelTimezone: z.string().min(2).max(64),
-  tripStartIso: z.string().datetime(),
-  tripEndIso: z.string().datetime(),
-  geoCountryCode: z.string().length(2),
-  workingHoursStart: z
-    .string()
-    .regex(/^\d{2}:\d{2}$/)
-    .default("09:00"),
-  workingHoursEnd: z
-    .string()
-    .regex(/^\d{2}:\d{2}$/)
-    .default("17:00"),
-  autoRevertEnabled: z.boolean().default(true),
-  dstTransitionSafe: z.boolean().default(true),
-  idempotencyKey: z.string().min(4).optional(),
-  itineraryNodes: z.array(z.string()).optional(),
-  itineraryEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const travelTimezoneOverrideCreateSchema = z
+  .object({
+    hostUserId: z.string().min(2).max(128),
+    homeTimezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((zone) => {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: zone });
+          return !/^[+-]/.test(zone);
+        } catch {
+          return false;
+        }
+      }, "Unknown time zone"),
+    travelTimezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((zone) => {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: zone });
+          return !/^[+-]/.test(zone);
+        } catch {
+          return false;
+        }
+      }, "Unknown time zone"),
+    tripStartIso: z.string().datetime(),
+    tripEndIso: z.string().datetime(),
+    geoCountryCode: z
+      .string()
+      .toUpperCase()
+      .regex(/^[A-Z]{2}$/),
+    workingHoursStart: z
+      .string()
+      .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+      .default("09:00"),
+    workingHoursEnd: z
+      .string()
+      .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+      .default("17:00"),
+    autoRevertEnabled: z.boolean().default(true),
+    dstTransitionSafe: z.boolean().default(true),
+    idempotencyKey: z.string().min(4).optional(),
+    itineraryNodes: z.array(z.string()).optional(),
+    itineraryEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) => Date.parse(v.tripStartIso) < Date.parse(v.tripEndIso) && v.workingHoursStart !== v.workingHoursEnd,
+    "Invalid trip or working interval"
+  );
 const travelTimezoneOverrideUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "IN_TRANSIT", "REVERTED", "DEGRADED_FALLBACK"]).optional(),
-  travelTimezone: z.string().min(2).max(64).optional(),
+  travelTimezone: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .refine((zone) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: zone });
+        return !/^[+-]/.test(zone);
+      } catch {
+        return false;
+      }
+    }, "Unknown time zone")
+    .optional(),
 });
 
 type TravelTimezoneOverrideCreateInput = z.infer<typeof travelTimezoneOverrideCreateSchema>;
