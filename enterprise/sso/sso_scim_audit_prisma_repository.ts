@@ -2,9 +2,10 @@ import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch6PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
-import type {
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
+import {
+  isHttpsSafeUrl,
+  type TenantCircuitBreaker,
+  type TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
@@ -12,9 +13,13 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const scimGroupMappingSchema = z.object({
-  externalGroupId: z.string().min(1).max(128),
+  externalGroupId: z.string().trim().min(1).max(128),
   rebacRelation: z.enum(["owner", "admin", "member", "auditor"]),
-  memberIds: z.array(z.string().min(1)).min(1).max(200),
+  memberIds: z
+    .array(z.string().trim().min(1).max(128))
+    .min(1)
+    .max(200)
+    .refine((v) => new Set(v).size === v.length, "Duplicate SCIM member"),
 });
 
 const ssoScimAuditCreateSchema = z.object({
@@ -23,9 +28,13 @@ const ssoScimAuditCreateSchema = z.object({
     .string()
     .url()
     .max(256)
-    .refine((u) => u.startsWith("https://"), "issuerUrl must use https://"),
+    .refine((u) => isHttpsSafeUrl(u) && !u.includes("#"), "issuerUrl must use https://"),
   scimDirectoryId: z.string().min(2).max(128),
-  groupMappings: z.array(scimGroupMappingSchema).min(1).max(50),
+  groupMappings: z
+    .array(scimGroupMappingSchema)
+    .min(1)
+    .max(50)
+    .refine((v) => new Set(v.map((x) => x.externalGroupId)).size === v.length, "Ambiguous group mapping"),
   previousAuditHash: z
     .string()
     .regex(/^[a-f0-9]{64}$/i)
@@ -68,7 +77,7 @@ function mapScimGroupsToRebacTuples(
       uniqueTuples.add(`tenant:${tenantId}#${group.rebacRelation}@user:${memberId}`);
     }
   }
-  const tuples = [...uniqueTuples].sort();
+  const tuples = Array.from(uniqueTuples).sort();
   return { tuples, totalAssignments: tuples.length };
 }
 
