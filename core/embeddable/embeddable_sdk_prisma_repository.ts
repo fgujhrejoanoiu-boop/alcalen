@@ -108,7 +108,29 @@ function verifyEmbedTokenHash(expectedTokenHash: string, candidateHash: string):
 }
 
 function createEmbeddableSdkPrismaRouteHandlers(deps: EmbeddableSdkPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            allowedOrigins: [],
+            webhookUrl: null,
+            embedTokenHash: null,
+            retryMaxAttempts: 0,
+            backoffScheduleMs: [],
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F07",
     deps.prisma.alcalenCoreF07State,
     deps.prisma.alcalenUsageLedger
