@@ -207,7 +207,7 @@ vi.mock("@calcom/app-store/crm.apps.generated", () => ({
 }));
 
 if (!process.env.INTEGRATION_TESTS) {
-  vi.mock("@calcom/app-store/salesforce/lib/graphql/documents/queries", () => ({
+  vi.doMock("@calcom/app-store/salesforce/lib/graphql/documents/queries", () => ({
     GetAccountRecordsForRRSkip: {},
   }));
 }

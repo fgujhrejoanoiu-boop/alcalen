@@ -19,7 +19,13 @@ const BRAND_HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 const pdfTemplateNodeSchema = z.object({
   id: z.string().min(1),
   kind: z.enum(["header", "section", "table", "chart", "footer", "text"]),
-  content: z.string(),
+  content: z
+    .string()
+    .max(16000)
+    .refine(
+      (v) => !/<\s*(?:[a-zA-Z/!?])/.test(v) && !v.includes(String.fromCharCode(0)),
+      "Only plain text is accepted"
+    ),
   order: z.number().int().min(0),
 });
 
@@ -32,7 +38,15 @@ const r01PdfExportCreateSchema = z.object({
   pageSize: z.enum(["A4", "LETTER"]).default("A4"),
   locale: z.string().min(2).default("en-US"),
   includeWatermark: z.boolean().default(false),
-  templateNodes: z.array(pdfTemplateNodeSchema).min(1),
+  templateNodes: z
+    .array(pdfTemplateNodeSchema)
+    .min(1)
+    .max(256)
+    .refine(
+      (v) =>
+        new Set(v.map((n) => n.id)).size === v.length && new Set(v.map((n) => n.order)).size === v.length,
+      "Nonunique node ID or order"
+    ),
   renderLatencyMs: z.number().min(0).default(240),
   idempotencyKey: z.string().min(4).optional(),
   pipelineNodes: z.array(z.string()).optional(),
