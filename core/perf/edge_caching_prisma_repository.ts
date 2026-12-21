@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch5PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -16,25 +16,44 @@ const P95_REDUCTION_SLA_PERCENT = 40;
 const cacheTierSchema = z.enum(["edge_lru", "redis_cluster", "hybrid_lru_redis"]);
 const streamingModeSchema = z.enum(["sse", "ndjson", "chunked_http", "disabled"]);
 
-const edgeCachingCreateSchema = z.object({
-  cacheNamespace: z.string().min(2),
-  routePattern: z.string().min(1),
-  cacheTier: cacheTierSchema.default("hybrid_lru_redis"),
-  streamingMode: streamingModeSchema.default("sse"),
-  baselineP95Ms: z.number().positive(),
-  optimizedP95Ms: z.number().min(0),
-  totalRequests: z.number().int().min(1).default(1000),
-  originFetches: z.number().int().min(0).default(120),
-  cacheHits: z.number().int().min(0).default(850),
-  cacheMisses: z.number().int().min(0).default(150),
-  baseTtlSeconds: z.number().int().min(1).max(86400).default(60),
-  maxEntriesLru: z.number().int().min(16).max(1_000_000).default(10_000),
-  staleWhileRevalidateSeconds: z.number().int().min(0).max(3600).default(30),
-  idempotencyKey: z.string().min(4).optional(),
-  pipelineNodes: z.array(z.string()).optional(),
-  pipelineEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const edgeCachingCreateSchema = z
+  .object({
+    cacheNamespace: z.string().min(2),
+    routePattern: z
+      .string()
+      .min(1)
+      .max(512)
+      .refine(
+        (v) =>
+          v.startsWith("/") &&
+          !v.startsWith("//") &&
+          !v.includes("..") &&
+          !v.includes("?") &&
+          !v.includes("#"),
+        "Invalid cache route"
+      ),
+    cacheTier: cacheTierSchema.default("hybrid_lru_redis"),
+    streamingMode: streamingModeSchema.default("sse"),
+    baselineP95Ms: z.number().positive(),
+    optimizedP95Ms: z.number().min(0),
+    totalRequests: z.number().int().min(1).default(1000),
+    originFetches: z.number().int().min(0).default(120),
+    cacheHits: z.number().int().min(0).default(850),
+    cacheMisses: z.number().int().min(0).default(150),
+    baseTtlSeconds: z.number().int().min(1).max(86400).default(60),
+    maxEntriesLru: z.number().int().min(16).max(1_000_000).default(10_000),
+    staleWhileRevalidateSeconds: z.number().int().min(0).max(3600).default(30),
+    idempotencyKey: z.string().min(4).optional(),
+    pipelineNodes: z.array(z.string()).optional(),
+    pipelineEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (data) =>
+      Number.isSafeInteger(data.totalRequests) &&
+      data.originFetches <= data.totalRequests &&
+      data.cacheHits + data.cacheMisses === data.totalRequests,
+    "Inconsistent request counters"
+  );
 const edgeCachingUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -160,7 +179,7 @@ function buildEdgeCachingManifest(
     streamingMode: input.streamingMode,
     effectiveTtlSeconds: ttlPolicy.effectiveTtlSeconds,
   });
-  const cacheKeyDigest = createHash("sha256").update(`${canonicalKeyInput}:${signingSecret}`).digest("hex");
+  const cacheKeyDigest = createHmac("sha256", signingSecret).update(canonicalKeyInput).digest("hex");
 
   return {
     contractVersion: "internal.core.v1",
