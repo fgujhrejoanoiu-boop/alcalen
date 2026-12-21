@@ -28,11 +28,16 @@ const workflowTriggerBridgeCreateSchema = z.object({
   r03EndpointUrl: z
     .string()
     .url()
-    .refine((value) => isHttpsSafeUrl(value), {
+    .refine((value) => isHttpsSafeUrl(value) && !value.includes("#") && !value.includes("?"), {
       message: "r03EndpointUrl must be a safe public HTTPS URL",
     }),
   retryMaxAttempts: z.number().int().min(1).max(12).default(5),
-  webhookSigningKey: z.string().min(8).optional(),
+  webhookSigningKey: z
+    .string()
+    .min(16)
+    .max(512)
+    .refine((value) => value.trim() === value, "Signing key contains whitespace")
+    .optional(),
   dispatchLatencyMs: z.number().min(0).default(140),
   idempotencyKey: z.string().min(4).optional(),
   workflowNodes: z.array(z.string()).optional(),
