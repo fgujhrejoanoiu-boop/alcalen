@@ -1,7 +1,6 @@
+import { CalendarView } from "@calcom/atoms";
 import { Navbar } from "@/components/Navbar";
 import { inter } from "@/lib/fonts";
-
-import { CalendarView } from "@calcom/atoms";
 
 export default function CalendarViewAtom(props: { calUsername: string; calEmail: string }) {
   return (

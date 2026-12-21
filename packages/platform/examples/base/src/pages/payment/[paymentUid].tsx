@@ -1,9 +1,7 @@
+import { PaymentForm } from "@calcom/atoms";
+import { usePathname, useRouter } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { inter } from "@/lib/fonts";
-import { usePathname } from "next/navigation";
-import { useRouter } from "next/navigation";
-
-import { PaymentForm } from "@calcom/atoms";
 
 export default function Payment(props: { calUsername: string; calEmail: string }) {
   const pathname = usePathname();

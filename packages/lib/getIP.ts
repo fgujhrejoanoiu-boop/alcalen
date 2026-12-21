@@ -3,11 +3,9 @@ import type { NextApiRequest } from "next";
 import z from "zod";
 import logger from "./logger";
 
-export function parseIpFromHeaders(value: string | string[]): string {
-  if (Array.isArray(value)) {
-    return value[0]?.trim() ?? "";
-  }
-  return value.split(",", 1)[0].trim();
+function parseIpFromHeaders(value: string | string[]): string {
+  const first = Array.isArray(value) ? value[0] : value;
+  return first?.split(",", 1)[0].trim() ?? "";
 }
 
 /**
@@ -22,22 +20,27 @@ export function parseIpFromHeaders(value: string | string[]): string {
  *
  * @see https://github.com/vercel/examples/blob/main/edge-functions/ip-blocking/lib/get-ip.ts
  **/
-export default function getIP(request: Request | NextApiRequest) {
+function getIP(request: Request | NextApiRequest) {
   const headers: readonly string[] = ["cf-connecting-ip", "true-client-ip", "x-forwarded-for", "x-real-ip"];
 
-  for (const header of headers) {
+  const configured = process.env.TRUSTED_PROXY_HEADER?.trim().toLowerCase();
+  if (configured && !headers.includes(configured)) throw new Error("Invalid TRUSTED_PROXY_HEADER");
+  for (const header of configured ? [configured] : headers) {
     const value = request instanceof Request ? request.headers.get(header) : request.headers[header];
     if (value) {
-      return parseIpFromHeaders(value);
+      const candidate = parseIpFromHeaders(value);
+      if (z.string().ip().safeParse(candidate).success) return candidate;
     }
   }
 
+  if (!(request instanceof Request) && request.socket?.remoteAddress) return request.socket.remoteAddress;
+  if (configured) throw new Error("Trusted gateway did not supply a valid client IP");
   return "127.0.0.1";
 }
 
 const banlistSchema = z.array(z.string());
 
-export function isIpInBanlist(request: Request | NextApiRequest) {
+function isIpInBanlist(request: Request | NextApiRequest) {
   const IP = getIP(request);
   const rawBanListJson = process.env.IP_BANLIST || "[]";
   const banList = banlistSchema.parse(JSON.parse(rawBanListJson));
@@ -48,7 +51,7 @@ export function isIpInBanlist(request: Request | NextApiRequest) {
   return false;
 }
 
-export function isIpInBanListString(identifer: string) {
+function isIpInBanListString(identifer: string) {
   const rawBanListJson = process.env.IP_BANLIST || "[]";
   const banList = banlistSchema.parse(JSON.parse(rawBanListJson));
   if (banList.includes(identifer)) {
@@ -57,3 +60,6 @@ export function isIpInBanListString(identifer: string) {
   }
   return false;
 }
+
+export default getIP;
+export { parseIpFromHeaders, isIpInBanlist, isIpInBanListString };

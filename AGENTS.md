@@ -242,3 +242,8 @@ For detailed information, see the `agents/` directory:
 - **[agents/rules/](agents/rules/)** - Modular engineering rules
 - **[agents/commands.md](agents/commands.md)** - Complete command reference
 - **[agents/knowledge-base.md](agents/knowledge-base.md)** - Domain knowledge and business rules
+
+## Alcalen 4-Layer Production & Verification Gate
+- Every Alcalen feature must ship across all 4 vertical layers (normalized SQL/Prisma repository, domain service with SHA-256/HMAC-SHA256/AES-256-GCM crypto and per-tenant isolation, fail-closed API route via `apps/api/v2/src/modules/alcalen/alcalen-auth.ts`, and accessible React UI + positive/negative tests).
+- Never use `Closes #1`, `Fixes #1`, `Closes #2`, or `Fixes #2`; always reference `Part of #1 (<FEATURE_IDs>)` or `Part of #2 (<FEATURE_IDs>)`.
+- See `docs/engineering/verification.md`, `docs/engineering/incidents.md`, and `docs/engineering/controls.md`.

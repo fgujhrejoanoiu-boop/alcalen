@@ -1,7 +1,6 @@
+import { CreateSchedule, ListSchedules } from "@calcom/atoms";
 import { Navbar } from "@/components/Navbar";
 import { inter } from "@/lib/fonts";
-
-import { ListSchedules, CreateSchedule } from "@calcom/atoms";
 
 export default function Availability(props: { calUsername: string; calEmail: string }) {
   return (

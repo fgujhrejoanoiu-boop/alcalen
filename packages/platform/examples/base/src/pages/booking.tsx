@@ -1,9 +1,8 @@
-import { Navbar } from "@/components/Navbar";
-import { inter } from "@/lib/fonts";
+import { Booker, useEventTypes, useTeamEventTypes, useTeams } from "@calcom/atoms";
 import { useRouter } from "next/router";
 import { useState } from "react";
-
-import { Booker, useEventTypes, useTeamEventTypes, useTeams } from "@calcom/atoms";
+import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function Bookings(props: { calUsername: string; calEmail: string }) {
   const [bookingTitle, setBookingTitle] = useState<string | null>(null);
@@ -20,10 +19,10 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
 
   return (
     <main
-      className={`flex min-h-screen flex-col ${inter.className} main text-default flex min-h-full w-full flex-col items-center overflow-visible`}>
+      className={`flex min-h-screen flex-col ${inter.className} main flex min-h-full w-full flex-col items-center overflow-visible text-default`}>
       <Navbar username={props.calUsername} />
       <div>
-        <h1 className="mx-10 my-4 text-2xl font-semibold">{props.calUsername} Public Booking Page</h1>
+        <h1 className="mx-10 my-4 font-semibold text-2xl">{props.calUsername} Public Booking Page</h1>
 
         {isLoadingEvents && !eventTypeSlug && <p>Loading...</p>}
 
@@ -47,7 +46,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                     }}
                     className="mx-10 w-[80vw] cursor-pointer rounded-md border-[0.8px] border-black px-10 py-4"
                     key={event.id}>
-                    <h1 className="text-lg font-semibold">{formatEventSlug}</h1>
+                    <h1 className="font-semibold text-lg">{formatEventSlug}</h1>
                     <p>{`/${event.slug}`}</p>
                     <span className="border-none bg-gray-800 px-2 text-white">{event?.lengthInMinutes}</span>
                   </div>
@@ -76,7 +75,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                     }}
                     className="mx-10 w-[80vw] cursor-pointer rounded-md border-[0.8px] border-black px-10 py-4"
                     key={event.id}>
-                    <h1 className="text-lg font-semibold">{formatEventSlug}</h1>
+                    <h1 className="font-semibold text-lg">{formatEventSlug}</h1>
                     <p>{`/${event.slug}`}</p>
                     <span className="border-none bg-gray-800 px-2 text-white">{event?.lengthInMinutes}</span>
                   </div>

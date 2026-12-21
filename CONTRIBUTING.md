@@ -211,3 +211,8 @@ Large PRs are difficult to review and more prone to errors. We strongly encourag
 - Fill out the PR template accordingly.
 - Review the [App Contribution Guidelines](./packages/app-store/CONTRIBUTING.md) when building integrations.
 - Lastly, make sure to keep your branches updated (e.g., click the `Update branch` button on the GitHub PR page).
+
+## Alcalen Verification Gate & Tracker Safety
+- All PRs must satisfy `.github/pull_request_template.md` and pass `scripts/ci/verify-pr-evidence.mjs`.
+- Never auto-close master tracking issues `#1` or `#2`; use `Part of #1 (<FEATURE_IDs>)` or `Part of #2 (<FEATURE_IDs>)`.
+- See `docs/engineering/verification.md` for full local verification commands.

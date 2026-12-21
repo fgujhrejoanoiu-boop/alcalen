@@ -1,17 +1,16 @@
-import { Navbar } from "@/components/Navbar";
-import { inter } from "@/lib/fonts";
-// eslint-disable-next-line @calcom/eslint/deprecated-imports-next-router
-import { useRouter } from "next/router";
-import { useState, useRef, useCallback } from "react";
-
 import type { EventSettingsFromRef } from "@calcom/atoms";
 import {
+  CreateEventType,
+  EventTypeSettings,
   useEventTypes,
   useTeamEventTypes,
   useTeams,
-  EventTypeSettings,
-  CreateEventType,
 } from "@calcom/atoms";
+// eslint-disable-next-line @calcom/eslint/deprecated-imports-next-router
+import { useRouter } from "next/router";
+import { useCallback, useRef, useState } from "react";
+import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function Bookings(props: { calUsername: string; calEmail: string }) {
   const [eventTypeId, setEventTypeId] = useState<number | null>(null);
@@ -51,10 +50,10 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
 
   return (
     <main
-      className={`flex min-h-screen flex-col ${inter.className} main text-default flex min-h-full w-full flex-col items-center overflow-visible`}>
+      className={`flex min-h-screen flex-col ${inter.className} main flex min-h-full w-full flex-col items-center overflow-visible text-default`}>
       <Navbar username={props.calUsername} />
       <div>
-        <h1 className="mx-10 my-4 text-2xl font-semibold">
+        <h1 className="mx-10 my-4 font-semibold text-2xl">
           EventTypes{eventTypeId ? `: ${eventTypeId}` : ""}
         </h1>
 
@@ -64,11 +63,6 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
           <div className="flex flex-col gap-4">
             {eventTypes?.map(
               (event: { id: number; slug: string; title: string; lengthInMinutes: number }) => {
-                const formatEventSlug = event.slug
-                  .split("-")
-                  .map((item) => `${item[0].toLocaleUpperCase()}${item.slice(1)}`)
-                  .join(" ");
-
                 return (
                   <div
                     data-testid="event-type-card"
@@ -78,7 +72,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                     }}
                     className="mx-10 w-[80vw] cursor-pointer rounded-md border-[0.8px] border-black px-10 py-4"
                     key={event.id}>
-                    <h1 className="text-lg font-semibold">{event.title}</h1>
+                    <h1 className="font-semibold text-lg">{event.title}</h1>
                     <p>{`/${event.slug}`}</p>
                     <span className="border-none bg-gray-800 px-2 text-white">{event?.lengthInMinutes}</span>
                   </div>
@@ -93,11 +87,6 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
             <h1>Team event types</h1>
             {teamEventTypes?.map(
               (event: { id: number; slug: string; title: string; lengthInMinutes: number }) => {
-                const formatEventSlug = event.slug
-                  .split("-")
-                  .map((item) => `${item[0].toLocaleUpperCase()}${item.slice(1)}`)
-                  .join(" ");
-
                 return (
                   <div
                     data-testid="team-event-type-card"
@@ -107,7 +96,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                     }}
                     className="mx-10 w-[80vw] cursor-pointer rounded-md border-[0.8px] border-black px-10 py-4"
                     key={event.id}>
-                    <h1 className="text-lg font-semibold">{event.title}</h1>
+                    <h1 className="font-semibold text-lg">{event.title}</h1>
                     <p>{`/${event.slug}`}</p>
                     <span className="border-none bg-gray-800 px-2 text-white">{event?.lengthInMinutes}</span>
                   </div>

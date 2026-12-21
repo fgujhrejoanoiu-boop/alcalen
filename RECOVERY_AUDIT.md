@@ -164,26 +164,18 @@ Some inherited convenience scripts target workspaces missing from both source sn
 
 The Atoms Vite bundle and consuming example build and run locally. The optional SDK publication declaration pass still reports pre-existing compiler selection and wrapper-interface drift. A strict scratch check limited to reachable production sources and using the Web decorator and alias settings found 22 diagnostics, mostly in Atoms wrappers. Clean SDK declaration publication has separate work remaining. The workspace CI type-check excludes that publication-only pass.
 
-## Review and promote
+## Review and promotion to cal-test-full
 
-The recovery branch keeps the complete tree as its first-parent history. Its final integration merge records the archived public commit as a second parent while retaining the audited recovery tree. That gives `main` a fast-forward path from the reviewed public snapshot. The two archive tags are local safety references. The source commits are also reachable through the recovery branch history.
+The original recovery log describes a separate snapshot. For the current release review #85 against `cal-test-full` with Foundation #3 included. Preserve the ancestry join in `02ba4e3b`. Use a normal forward merge from the current default into the recovery branch for later base changes. Promote only by maintainer review of the PR, with fresh head checks and no direct default-branch push. Keep `main` separate. Confirm the applicable licenses for enterprise code and bundled assets before deploying. Roll back via a reviewed revert PR and the preceding image if the availability or booking probes fail.
 
-```bash
-git fetch origin \
-  refs/heads/main:refs/remotes/origin/main \
-  refs/heads/recovery/unified-working:refs/remotes/origin/recovery/unified-working
-git log --graph --oneline origin/main..origin/recovery/unified-working
-git diff --stat origin/main origin/recovery/unified-working
-git diff origin/main origin/recovery/unified-working
-```
+| Provenance | Owner and checks |
+| --- | --- |
+| `a2a59cee`, `ced2146d`, `02ba4e3b`, `10ddd3f5` | #85 preserves the standalone audit, complete tree and snapshot ancestry. The local tags are historical. |
+| `25ede8a9`, `833abd31` | #3 already carries Next 16.4.3, the reroute test and the Vitest exclusions. Retain the patched NextAuth, Sentry and Sharp resolutions. |
+| `13aee2aa`, `f0a57bc2` | #3 uses the disposable PostgreSQL workflow and guarded i18n. #85 retains opt-in deployment controls and the standalone API checks. |
+| `09dc2a5f`, `d9ff42db`, `cdb7819c`, `8adee118`, `4cbcd961`, `bf0ec9fc` | #85 owns OpenAPI, proxy normalization, guest verification, Coyhaique, slot dependencies and isolated integration tests. |
+| `151b2417`, `b14f67bf`, `82ce9413` | #85 owns Atoms invalidation, the browser process dependency, and local demo assets. The example generates its own SQLite client. Never point the app's PostgreSQL migration job at the example schema. |
 
-After review, promote from a clean `main` worktree with normal branch permissions:
+Set `TRUSTED_PROXY_HEADER` to the single client IP header **overwritten** by the last trusted gateway. Strip all untrusted forwarded headers at the edge and block direct origin traffic. Without an explicit setting, the existing CDN precedence requires the same sanitization. Test a request with conflicting forwarded values through the deployed proxy before rollout. The local test covers parsing and selection, not the proxy's deployment.
 
-```bash
-git switch main
-git merge --ff-only origin/main
-git merge --ff-only origin/recovery/unified-working
-git push origin main
-```
-
-The fast-forward check stops if `main` advanced independently. Review the database migration plan separately if the instance previously applied the public snapshot's destructive migrations.
+Release probes must cover availability, booking, guest changes, reroute using WEBSITE_URL and cancellation in web and Atoms. Verify a failed mutation leaves availability unchanged, and that a subsequent successful mutation refetches the slots. Check the API v1 bookings operation in the emitted OpenAPI document. Keep the example isolated from production credentials.

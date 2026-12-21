@@ -1,0 +1,140 @@
+name: Alcalen Verification Gate
+
+on:
+  pull_request:
+    branches:
+      - cal-test-full
+      - main
+      - prod/foundation-80pr
+  push:
+    branches:
+      - cal-test-full
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alcalen-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  alcalen-policy:
+    name: Alcalen Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Validate PR body and diff policy
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s' "$PR_BODY" > /tmp/pr-body.md
+          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/pr.diff
+          node scripts/ci/verify-pr-evidence.mjs --pr-body /tmp/pr-body.md --diff /tmp/pr.diff
+
+  alcalen-verification-gate:
+    name: Alcalen Verification Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: alcalen_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alcalen_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      HUSKY: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      TURBO_TELEMETRY_DISABLED: "1"
+      YARN_NM_MODE: hardlinks-local
+      NODE_OPTIONS: --max-old-space-size=5500
+    needs:
+      - alcalen-policy
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Prepare an isolated database and install the locked workspaces
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          db="postgresql://postgres@127.0.0.1:$PGPORT/alcalen_test"
+          for key in DATABASE_URL DATABASE_DIRECT_URL ALCALEN_TEST_DATABASE_URL; do
+            echo "$key=$db" >> "$GITHUB_ENV"
+          done
+          node .yarn/releases/yarn-4.12.0.cjs install --immutable --mode=skip-build
+
+      - name: Check migration history and Prisma drift
+        run: |
+          node .yarn/releases/yarn-4.12.0.cjs prisma generate
+          node .yarn/releases/yarn-4.12.0.cjs workspace @calcom/prisma db-deploy
+          node .yarn/releases/yarn-4.12.0.cjs prisma migrate status
+          node .yarn/releases/yarn-4.12.0.cjs prisma migrate diff --from-schema-datasource schema.prisma --to-schema-datamodel schema.prisma --exit-code
+
+      - name: Lint, typecheck and test Alcalen with the repository toolchain
+        run: |
+          ALL_DIRS=(
+            scripts/ci
+            apps/api/v2/src/modules/alcalen
+            apps/web/components/alcalen
+            apps/web/app/api/v2/alcalen
+            "apps/web/app/(use-page-wrapper)/alcalen"
+            apps/web/src/shell
+            apps/desktop/src/delta_sync_worker
+            packages/platform-adapter/src/p1_bridge
+            agents ai analytics api auth billing ci collab comms core db deploy
+            enterprise export flags infra ingest integrations media mobile plugins
+            sdk search security specs telemetry tests/ci-suite ux voice
+          )
+          EXISTING_DIRS=()
+          for d in "${ALL_DIRS[@]}"; do
+            [ -e "$d" ] && EXISTING_DIRS+=("$d")
+          done
+          node_modules/.bin/biome check --error-on-warnings --diagnostic-level=warn "${EXISTING_DIRS[@]}"
+          mapfile -d '' files < <(find "${EXISTING_DIRS[@]}" -type f \( -name '*.ts' -o -name '*.tsx' \) -print0)
+          node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --esModuleInterop --jsx react-jsx "${files[@]}"
+          node_modules/.bin/vitest run --config scripts/ci/alcalen.vitest.mjs --reporter=default --reporter=json --outputFile=/tmp/alcalen-test-report.json
+          node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/alcalen-test-report.json

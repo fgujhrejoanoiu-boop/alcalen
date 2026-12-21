@@ -1,7 +1,7 @@
 import { type ConferencingAppsCustomClassNames, ConferencingAppsSettings } from "@calcom/atoms";
-import { inter } from "@/lib/fonts";
 import { usePathname } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function ConferencingApps(props: { calUsername: string; calEmail: string }) {
   const pathname = usePathname();
@@ -21,10 +21,14 @@ export default function ConferencingApps(props: { calUsername: string; calEmail:
 
   return (
     <main
-      className={`flex min-h-screen flex-col ${inter.className} main text-default flex min-h-full w-full flex-col items-center overflow-visible`}>
+      className={`flex min-h-screen flex-col ${inter.className} main flex min-h-full w-full flex-col items-center overflow-visible text-default`}>
       <Navbar username={props.calUsername} />
       <div className="my-8">
-        <ConferencingAppsSettings returnTo={callbackUri} onErrorReturnTo={callbackUri} customClassNames={customClassNames}/>
+        <ConferencingAppsSettings
+          returnTo={callbackUri}
+          onErrorReturnTo={callbackUri}
+          customClassNames={customClassNames}
+        />
       </div>
     </main>
   );

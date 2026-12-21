@@ -3,7 +3,6 @@ import { extractBaseEmail } from "@calcom/lib/extract-base-email";
 import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
 import logger from "@calcom/lib/logger";
 import { prisma } from "@calcom/prisma";
-
 import type { TUserEmailVerificationRequiredSchema } from "./checkIfUserEmailVerificationRequired.schema";
 
 const log = logger.getSubLogger({ prefix: ["checkIfUserEmailVerificationRequired"] });
@@ -19,14 +18,16 @@ export const checkEmailVerificationRequired = async ({
   userSessionEmail?: string;
   email: string;
 }) => {
-  const baseEmail = extractBaseEmail(email);
+  const baseEmail = extractBaseEmail(email.trim());
 
   const normalizedEmail = baseEmail.toLowerCase();
-  const normalizedSessionEmail = userSessionEmail?.toLowerCase();
+  const normalizedSessionEmail = userSessionEmail
+    ? extractBaseEmail(userSessionEmail.trim()).toLowerCase()
+    : undefined;
   const blacklisted = getBlacklistedGuestEmails().includes(normalizedEmail);
 
   if (blacklisted && normalizedEmail !== normalizedSessionEmail) {
-    log.warn(`blacklistedEmail: ${normalizedEmail}`);
+    log.warn("Guest policy requires verification");
     return true;
   }
 
@@ -35,7 +36,7 @@ export const checkEmailVerificationRequired = async ({
   const user = users[0];
 
   if (user?.requiresBookerEmailVerification && normalizedEmail !== normalizedSessionEmail) {
-    log.warn(`user email requiring verification: ${baseEmail}`);
+    log.warn("Account policy requires verification");
     return true;
   }
 

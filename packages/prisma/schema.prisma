@@ -3339,3 +3339,1461 @@ model RoutingTrace {
   assignmentReasonId Int?              @unique
   assignmentReason   AssignmentReason? @relation(fields: [assignmentReasonId], references: [id], onDelete: Cascade)
 }
+
+// =============================================================================
+// Alcalen Batch 1 (R18-F01..R18-F05) Production State & Immutable Usage Ledger
+// =============================================================================
+
+model AlcalenCoreF01State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f01_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f01_tenant_status_idx")
+  @@map("alcalen_core_f01_state_f01")
+}
+
+model AlcalenCoreF02State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f02_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f02_tenant_status_idx")
+  @@map("alcalen_core_f02_state_f02")
+}
+
+model AlcalenCoreF03State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f03_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f03_tenant_status_idx")
+  @@map("alcalen_core_f03_state_f03")
+}
+
+model AlcalenCoreF04State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f04_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f04_tenant_status_idx")
+  @@map("alcalen_core_f04_state_f04")
+}
+
+model AlcalenCoreF05State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f05_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f05_tenant_status_idx")
+  @@map("alcalen_core_f05_state_f05")
+}
+
+model AlcalenUsageLedger {
+  id            String   @id @default(cuid())
+  tenantId      String   @map("tenant_id")
+  featureId     String   @map("feature_id")
+  operation     String
+  unitsConsumed Int      @map("units_consumed")
+  latencyMs     Float    @map("latency_ms")
+  checksum      String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, featureId, createdAt], map: "alcalen_usage_ledger_tenant_feature_idx")
+  @@map("alcalen_usage_ledger")
+}
+
+// =============================================================================
+// Alcalen Batch 2 (R18-F06..R18-F10) Production State Models
+// =============================================================================
+
+model AlcalenCoreF06State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f06_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f06_tenant_status_idx")
+  @@map("alcalen_core_f06_state_f06")
+}
+
+model AlcalenCoreF07State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f07_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f07_tenant_status_idx")
+  @@map("alcalen_core_f07_state_f07")
+}
+
+model AlcalenCoreF08State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_core_f08_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_core_f08_tenant_status_idx")
+  @@map("alcalen_core_f08_state_f08")
+}
+
+model AlcalenAuthF09State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_auth_f09_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_auth_f09_tenant_status_idx")
+  @@map("alcalen_auth_f09_state_f09")
+}
+
+model AlcalenAiF10State {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String
+  version        Int       @default(1)
+  payloadJson    String    @map("payload_json")
+  auditChecksum  String    @map("audit_checksum")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], name: "tenantId_idempotencyKey", map: "alcalen_ai_f10_tenant_idem_idx")
+  @@index([tenantId, status, deletedAt], map: "alcalen_ai_f10_tenant_status_idx")
+  @@map("alcalen_ai_f10_state_f10")
+}
+
+model AlcalenTelemetrySloWindowF11 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_telemetry_slo_windows_f11")
+}
+
+model AlcalenMcpToolInvocationF12 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_mcp_tool_invocations_f12")
+}
+
+model AlcalenCloudeventsOutboxF13 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_cloudevents_outbox_f13")
+}
+
+model AlcalenSearchSyncCheckpointF14 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_search_sync_checkpoints_f14")
+}
+
+model AlcalenCiQualitySnapshotF15 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_ci_quality_snapshots_f15")
+}
+
+model AlcalenApiKeyGrantF16 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_api_key_grants_f16")
+}
+
+model AlcalenStoragePartitionCatalogF17 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_storage_partition_catalog_f17_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_storage_partition_catalog_f17")
+}
+
+model AlcalenSecurityAuditLedgerF18 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_security_audit_ledger_f18")
+}
+
+model AlcalenOnboardingProgressF19 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_onboarding_progress_f19")
+}
+
+model AlcalenBillingEntitlementF20 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_billing_entitlements_f20")
+}
+
+model AlcalenPerfBenchmarkRunF21 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_perf_benchmark_runs_f21")
+}
+
+model AlcalenCollabCrdtSnapshotF22 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_collab_crdt_snapshots_f22")
+}
+
+model AlcalenReportScheduleF23 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_report_schedules_f23")
+}
+
+model AlcalenDocumentExportJobF24 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_document_export_jobs_f24")
+}
+
+model AlcalenExperimentAssignmentF25 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_experiment_assignments_f25")
+}
+
+model AlcalenCommsDeliveryLogF26 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_comms_delivery_log_f26")
+}
+
+model AlcalenEnterpriseScimSyncF27 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_enterprise_scim_sync_f27")
+}
+
+model AlcalenGraphSyncEntityF28 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_graph_sync_entities_f28")
+}
+
+model AlcalenAudioMediaSessionF29 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_audio_media_sessions_f29")
+}
+
+model AlcalenOcrExtractionJobF30 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_ocr_extraction_jobs_f30")
+}
+
+model AlcalenDeploymentReleaseMetaF31 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_deployment_release_meta_f31")
+}
+
+model AlcalenInstalledExtensionF32 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_installed_extensions_f32")
+}
+
+model AlcalenI18nOverrideBundleF33 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_i18n_override_bundles_f33")
+}
+
+model AlcalenMobileSyncCursorF34 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_mobile_sync_cursors_f34")
+}
+
+model AlcalenAutonomousAgentRunF35 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_autonomous_agent_runs_f35")
+}
+
+model AlcalenRegionalShardDirectoryF36 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_regional_shard_directory_f36_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_regional_shard_directory_f36")
+}
+
+model AlcalenEcosystemFederationLinkF37 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_ecosystem_federation_links_f37_tenantId_idempotencyKey_")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_ecosystem_federation_links_f37")
+}
+
+model AlcalenWebWorkspaceSessionF38 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_web_workspace_sessions_f38")
+}
+
+model AlcalenDesktopSyncStateF39 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_desktop_sync_state_f39")
+}
+
+model AlcalenPlatformIntegrationBindingF40 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_platform_integration_bindings_f40_tenantId_idempotencyK")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt], map: "alcalen_platform_integration_bindings_f40_tenantId_updatedAt_id")
+  @@map("alcalen_platform_integration_bindings_f40")
+}
+
+model AlcalenInstantFormConciergeF41 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_instant_form_concierge_f41")
+}
+
+model AlcalenTerritoryRouteRuleF42 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_territory_route_rules_f42")
+}
+
+model AlcalenWeightedRoundRobinQueueF43 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_weighted_round_robin_queues_f43_tenantId_idempotencyKey")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_weighted_round_robin_queues_f43")
+}
+
+model AlcalenInterviewLoopPlanF44 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_interview_loop_plans_f44")
+}
+
+model AlcalenSchedulingAtomConfigF45 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_scheduling_atom_configs_f45")
+}
+
+model AlcalenCalendarSyncConnectionF46 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_calendar_sync_connections_f46_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_calendar_sync_connections_f46")
+}
+
+model AlcalenResourceBookingGraphF47 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_resource_booking_graphs_f47")
+}
+
+model AlcalenNoShowCardHoldF48 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_no_show_card_holds_f48")
+}
+
+model AlcalenInvoiceNinjaHandoffF49 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_invoice_ninja_handoffs_f49")
+}
+
+model AlcalenLiveKitVideoRoomF50 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_livekit_video_rooms_f50")
+}
+
+model AlcalenEmailEdgeNegotiatorF51 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_email_edge_negotiators_f51")
+}
+
+model AlcalenAttributionUtmCaptureF52 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_attribution_utm_captures_f52_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_attribution_utm_captures_f52")
+}
+
+model AlcalenDynamicCalendarOverlayF53 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_dynamic_calendar_overlays_f53_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_dynamic_calendar_overlays_f53")
+}
+
+model AlcalenSmartWaitlistBackfillF54 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_smart_waitlist_backfills_f54_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_smart_waitlist_backfills_f54")
+}
+
+model AlcalenHipaaZeroPiiMaskF55 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_hipaa_zero_pii_masks_f55")
+}
+
+model AlcalenPreBookingNdaGateF56 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_pre_booking_nda_gates_f56")
+}
+
+model AlcalenRecurringPackageCreditF57 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_recurring_package_credits_f57_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_recurring_package_credits_f57")
+}
+
+model AlcalenFocusTimeClusteringF58 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_focus_time_clusterings_f58")
+}
+
+model AlcalenLiveInstantCallQueueF59 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_live_instant_call_queues_f59_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_live_instant_call_queues_f59")
+}
+
+model AlcalenExecDelegateProxyF60 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_exec_delegate_proxies_f60")
+}
+
+model AlcalenTravelTimezoneOverrideF61 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_travel_timezone_overrides_f61_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_travel_timezone_overrides_f61")
+}
+
+model AlcalenRebacSubteamHierarchyF62 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_rebac_subteam_hierarchies_f62_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_rebac_subteam_hierarchies_f62")
+}
+
+model AlcalenSpamBotBookingShieldF63 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_spam_bot_booking_shields_f63_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_spam_bot_booking_shields_f63")
+}
+
+model AlcalenPreMeetingAiDossierF64 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_pre_meeting_ai_dossiers_f64")
+}
+
+model AlcalenSmsWhatsappReminderF65 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_sms_whatsapp_reminders_f65")
+}
+
+model AlcalenCollectivePollConsensusF66 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_collective_poll_consensus_f66_tenantId_idempotencyKey_k")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_collective_poll_consensus_f66")
+}
+
+model AlcalenWorkflowTriggerBridgeF67 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_workflow_trigger_bridges_f67_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_workflow_trigger_bridges_f67")
+}
+
+model AlcalenConversionNoShowBiF68 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_conversion_noshow_bi_f68")
+}
+
+model AlcalenAgenticSchedulingMcpF69 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_agentic_scheduling_mcp_f69")
+}
+
+model AlcalenCustomDomainMailerF70 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_custom_domain_mailers_f70")
+}
+
+model AlcalenRegionalDataResidencyF71 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_regional_data_residency_f71")
+}
+
+model AlcalenDynamicSeatingClassF72 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_dynamic_seating_classes_f72")
+}
+
+model AlcalenOooAutoReassignHandoffF73 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_ooo_auto_reassign_handoffs_f73_tenantId_idempotencyKey_")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_ooo_auto_reassign_handoffs_f73")
+}
+
+model AlcalenActiveUserFairBillingF74 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_active_user_fair_billing_f74_tenantId_idempotencyKey_ke")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_active_user_fair_billing_f74")
+}
+
+model AlcalenAirGappedEnterpriseKitF75 {
+  id             String    @id @default(cuid())
+  tenantId       String
+  idempotencyKey String
+  status         String    @default("ACTIVE")
+  version        Int       @default(1)
+  payloadJson    String
+  auditChecksum  String
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_air_gapped_enterprise_kits_f75_tenantId_idempotencyKey_")
+  @@index([tenantId, status])
+  @@index([tenantId, updatedAt])
+  @@map("alcalen_air_gapped_enterprise_kits_f75")
+}
+
+model AlcalenMobilePwaHostF76 {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String    @default("ACTIVE")
+  payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
+  version        Int       @default(1)
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f76_tenant_idempotency_uq")
+  @@index([tenantId, status, deletedAt], name: "alcalen_f76_tenant_status_idx")
+  @@map("alcalen_mobile_pwa_host_f76")
+}
+
+model AlcalenOutcomeCaptureF77 {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String    @default("ACTIVE")
+  payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
+  version        Int       @default(1)
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f77_tenant_idempotency_uq")
+  @@index([tenantId, status, deletedAt], name: "alcalen_f77_tenant_status_idx")
+  @@map("alcalen_outcome_capture_f77")
+}
+
+model AlcalenMigratorF78 {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String    @default("ACTIVE")
+  payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
+  version        Int       @default(1)
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f78_tenant_idempotency_uq")
+  @@index([tenantId, status, deletedAt], name: "alcalen_f78_tenant_status_idx")
+  @@map("alcalen_migrator_f78")
+}
+
+model AlcalenAiModelResearchF79 {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String    @default("ACTIVE")
+  payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
+  version        Int       @default(1)
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f79_tenant_idempotency_uq")
+  @@index([tenantId, status, deletedAt], name: "alcalen_f79_tenant_status_idx")
+  @@map("alcalen_ai_model_research_f79")
+}
+
+model AlcalenAutonomousNlF80 {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  idempotencyKey String    @map("idempotency_key")
+  status         String    @default("ACTIVE")
+  payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
+  version        Int       @default(1)
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f80_tenant_idempotency_uq")
+  @@index([tenantId, status, deletedAt], name: "alcalen_f80_tenant_status_idx")
+  @@map("alcalen_autonomous_nl_f80")
+}
+
+model AlcalenCreateReceipt {
+  tenantId       String   @map("tenant_id")
+  featureKey     String   @map("feature_key")
+  idempotencyKey String   @map("idempotency_key")
+  requestHash    String   @map("request_hash")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@id([tenantId, featureKey, idempotencyKey])
+  @@map("alcalen_create_receipts")
+}

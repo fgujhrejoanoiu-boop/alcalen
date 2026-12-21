@@ -1,11 +1,10 @@
-import { Navbar } from "@/components/Navbar";
-import { inter } from "@/lib/fonts";
-// eslint-disable-next-line @calcom/eslint/deprecated-imports-next-router
-import { useRouter } from "next/router";
-
 import { useBooking, useCancelBooking } from "@calcom/atoms";
 import dayjs from "@calcom/dayjs";
 import { Icon } from "@calcom/ui/components/icon";
+// eslint-disable-next-line @calcom/eslint/deprecated-imports-next-router
+import { useRouter } from "next/router";
+import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function Bookings(props: { calUsername: string; calEmail: string }) {
   const router = useRouter();
@@ -18,8 +17,8 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
   });
 
   if (!Array.isArray(booking)) {
-    const startTime = dayjs(booking?.start).format(12 === 12 ? "h:mma" : "HH:mm");
-    const endTime = dayjs(booking?.end).format(12 === 12 ? "h:mma" : "HH:mm");
+    const startTime = dayjs(booking?.start).format("h:mma");
+    const endTime = dayjs(booking?.end).format("h:mma");
     const date = dayjs(booking?.start).toDate();
     const dateToday = dayjs(booking?.start).date();
     const year = dayjs(booking?.start).year();
@@ -28,7 +27,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
 
     return (
       <main
-        className={`flex min-h-screen flex-col ${inter.className} main text-default flex min-h-full w-full flex-col items-center overflow-visible`}>
+        className={`flex min-h-screen flex-col ${inter.className} main flex min-h-full w-full flex-col items-center overflow-visible text-default`}>
         <Navbar username={props.calUsername} />
         {isLoading && <p>Loading...</p>}
         {!isLoading && booking && (
@@ -42,7 +41,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                   name="circle-check-big"
                   className="my-5 flex h-[40px] w-[40px] rounded-full bg-green-500"
                 />
-                <h1 className="text-xl font-bold" data-testid="booking-success-message">
+                <h1 className="font-bold text-xl" data-testid="booking-success-message">
                   This meeting is scheduled
                 </h1>
                 <p>We sent an email with a calendar invitation with the details to everyone.</p>
@@ -50,7 +49,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
             ) : (
               <div className="mx-2 my-4 flex flex-col items-center justify-center text-center">
                 <Icon name="x" className="my-5 flex h-[40px] w-[40px] rounded-full bg-red-400" />
-                <h4 className="text-2xl font-bold">This event is cancelled</h4>
+                <h4 className="font-bold text-2xl">This event is cancelled</h4>
               </div>
             )}
             <hr className="mx-2 bg-black text-black" />
@@ -60,7 +59,7 @@ export default function Bookings(props: { calUsername: string; calEmail: string 
                   <h4>What</h4>
                 </div>
                 <div>
-                  <p>{typeof booking.title === 'string' ? booking.title : 'Untitled Event'}</p>
+                  <p>{typeof booking.title === "string" ? booking.title : "Untitled Event"}</p>
                 </div>
               </div>
               <div className="flex gap-[70px]">

@@ -1,7 +1,6 @@
+import { CalendarSettings } from "@calcom/atoms";
 import { Navbar } from "@/components/Navbar";
 import { inter } from "@/lib/fonts";
-
-import { CalendarSettings } from "@calcom/atoms";
 
 export default function Calendars(props: { calUsername: string; calEmail: string }) {
   return (

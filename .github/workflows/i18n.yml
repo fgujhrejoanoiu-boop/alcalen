@@ -15,7 +15,6 @@ jobs:
     env:
       I18N_CONFIGURED: ${{ secrets.CI_LINGO_DOT_DEV_API_KEY != '' && secrets.CI_CAL_APP_ID != '' && secrets.CI_CAL_APP_PRIVATE_KEY != '' }}
     permissions:
-      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -27,9 +26,11 @@ jobs:
           app-id: ${{ secrets.CI_CAL_APP_ID }}
           private-key: ${{ secrets.CI_CAL_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
         if: env.I18N_CONFIGURED == 'true'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: env.I18N_CONFIGURED == 'true'
         with:
           node-version: "22"
