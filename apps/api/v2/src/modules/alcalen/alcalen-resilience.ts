@@ -134,7 +134,7 @@ function validateAcyclicDag(nodes: readonly string[], edges: readonly DagEdge[])
   }
 
   const queue: string[] = [];
-  for (const [node, deg] of inDegree.entries()) {
+  for (const [node, deg] of Array.from(inDegree.entries())) {
     if (deg === 0) {
       queue.push(node);
     }
