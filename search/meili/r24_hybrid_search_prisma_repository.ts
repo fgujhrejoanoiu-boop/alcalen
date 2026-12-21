@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch3PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -20,10 +20,17 @@ const searchCandidateSchema = z.object({
 
 const r24HybridSearchCreateSchema = z.object({
   indexName: z.string().min(2).max(128),
-  queryText: z.string().min(1).max(1024),
+  queryText: z.string().trim().min(1).max(1024),
   rrfK: z.number().int().min(1).max(200).default(60),
-  candidates: z.array(searchCandidateSchema).min(1).max(50),
-  checkpointCursor: z.string().min(1).optional(),
+  candidates: z
+    .array(searchCandidateSchema)
+    .min(1)
+    .max(50)
+    .refine(
+      (rows) => new Set(rows.map((r) => JSON.stringify([r.tenantTag, r.docId]))).size === rows.length,
+      "Duplicate tenant document"
+    ),
+  checkpointCursor: z.never().optional(),
   idempotencyKey: z.string().min(4).optional(),
   pipelineNodes: z.array(z.string()).optional(),
   pipelineEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -33,7 +40,7 @@ const r24HybridSearchUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "REINDEXING", "DEGRADED_FALLBACK", "ARCHIVED"]).optional(),
-  checkpointCursor: z.string().min(1).optional(),
+  checkpointCursor: z.never().optional(),
 });
 
 type R24HybridSearchCreateInput = z.infer<typeof r24HybridSearchCreateSchema>;
@@ -58,13 +65,16 @@ interface FusedSearchHit {
   vectorRank: number;
 }
 
+function compareDocument(a: { docId: string }, b: { docId: string }) {
+  return Number(a.docId > b.docId) - Number(a.docId < b.docId);
+}
 function fuseBm25AndVectorRrf(
   candidates: R24HybridSearchCreateInput["candidates"],
   rrfK: number,
   degraded: boolean
 ): FusedSearchHit[] {
-  const byBm25 = [...candidates].sort((a, b) => b.bm25Score - a.bm25Score);
-  const byVector = [...candidates].sort((a, b) => b.vectorScore - a.vectorScore);
+  const byBm25 = [...candidates].sort((a, b) => b.bm25Score - a.bm25Score || compareDocument(a, b));
+  const byVector = [...candidates].sort((a, b) => b.vectorScore - a.vectorScore || compareDocument(a, b));
   const bm25RankMap = new Map<string, number>();
   const vectorRankMap = new Map<string, number>();
   byBm25.forEach((c, idx) => {
@@ -87,7 +97,7 @@ function fuseBm25AndVectorRrf(
         vectorRank,
       };
     })
-    .sort((a, b) => b.rrfScore - a.rrfScore);
+    .sort((a, b) => b.rrfScore - a.rrfScore || compareDocument(a, b));
 }
 
 function createR24HybridSearchPrismaRouteHandlers(deps: R24HybridSearchPrismaDeps) {
@@ -113,10 +123,19 @@ function createR24HybridSearchPrismaRouteHandlers(deps: R24HybridSearchPrismaDep
         ? { nodes: input.pipelineNodes, edges: input.pipelineEdges }
         : null,
     computeDomainPayload: (input, actor, degraded) => {
-      const scopedCandidates = input.candidates.filter((c) => !c.tenantTag || c.tenantTag === actor.tenantId);
+      const scopedCandidates = input.candidates.filter((c) => c.tenantTag === actor.tenantId);
       const rankedHits = fuseBm25AndVectorRrf(scopedCandidates, input.rrfK, degraded);
-      const checkpointHash = createHash("sha256")
-        .update(`${actor.tenantId}:${input.indexName}:${input.queryText}`)
+      const checkpointHash = createHmac("sha256", deps.signingSecret)
+        .update(
+          JSON.stringify([
+            actor.tenantId,
+            actor.actorId,
+            input.indexName,
+            input.queryText,
+            input.rrfK,
+            rankedHits,
+          ])
+        )
         .digest("hex");
       return {
         contractVersion: "contracts.search.hybrid.http.v1",
@@ -125,7 +144,7 @@ function createR24HybridSearchPrismaRouteHandlers(deps: R24HybridSearchPrismaDep
         rrfK: input.rrfK,
         rankedHits,
         filteredOutCrossTenantCount: input.candidates.length - scopedCandidates.length,
-        checkpointCursor: input.checkpointCursor ?? checkpointHash.slice(0, 16),
+        checkpointCursor: checkpointHash,
         slaTargetP95Ms: 45,
         degradedFallback: degraded,
       };
