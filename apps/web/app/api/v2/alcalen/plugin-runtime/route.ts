@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { createPluginRuntimePrismaRouteHandlers } from "../../../../../../../plugins/runtime/plugin_runtime_prisma_repository";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f32", createPluginRuntimePrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f32", (deps) =>
+    createPluginRuntimePrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {

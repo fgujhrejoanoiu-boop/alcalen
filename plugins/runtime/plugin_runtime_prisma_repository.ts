@@ -85,7 +85,42 @@ function evaluateCapabilityManifest(requested: readonly string[]): {
 }
 
 function createPluginRuntimePrismaRouteHandlers(deps: PluginRuntimePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "REVOKED") return conflict;
+      if (
+        params.status === "REVOKED" ||
+        params.status === "SUSPENDED" ||
+        params.status === "DEGRADED_FALLBACK"
+      ) {
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            hookExecutionAllowed: false,
+            hookSignature: null,
+            manifestDigest: null,
+            grantedCapabilities: [],
+            sandboxPolicyStatus: "RESTRICTED_DENIED",
+          },
+        });
+      }
+      if (row.status !== "ACTIVE" && params.status === "ACTIVE") return conflict;
+      const measurement = params.payload.coldStartMs;
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 20 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F32",
     deps.prisma.alcalenInstalledExtensionF32,
     deps.prisma.alcalenUsageLedger
