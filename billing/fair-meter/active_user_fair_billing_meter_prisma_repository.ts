@@ -11,19 +11,24 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const activeUserFairBillingCreateSchema = z.object({
-  billingPeriod: z.string().regex(/^\d{4}-\d{2}$/),
-  provisionedSeats: z.number().int().min(1),
-  activeHostSeats: z.number().int().min(0),
-  inactiveAutoCreditEnabled: z.boolean().default(true),
-  unitPriceCents: z.number().int().min(0).default(1500),
-  currency: z.enum(["USD", "EUR", "GBP"]).default("USD"),
-  prorationDaysRatio: z.number().min(0.01).max(1).default(1),
-  idempotencyKey: z.string().min(4).optional(),
-  meterNodes: z.array(z.string()).optional(),
-  meterEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const activeUserFairBillingCreateSchema = z
+  .object({
+    billingPeriod: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
+    provisionedSeats: z.number().int().safe().min(1),
+    activeHostSeats: z.number().int().min(0),
+    inactiveAutoCreditEnabled: z.boolean().default(true),
+    unitPriceCents: z.number().int().safe().min(0).default(1500),
+    currency: z.enum(["USD", "EUR", "GBP"]).default("USD"),
+    prorationDaysRatio: z.number().min(0.01).max(1).default(1),
+    idempotencyKey: z.string().min(4).optional(),
+    meterNodes: z.array(z.string()).optional(),
+    meterEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) =>
+      v.activeHostSeats <= v.provisionedSeats && Number.isSafeInteger(v.provisionedSeats * v.unitPriceCents),
+    "Invalid billing quantities"
+  );
 const activeUserFairBillingUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -112,7 +117,29 @@ function buildActiveUserFairBillingPayload(
 }
 
 function createActiveUserFairBillingPrismaRouteHandlers(deps: ActiveUserFairBillingPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class SnapshotRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (current.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(current.payloadJson);
+      const merged = activeUserFairBillingCreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!merged.success) return conflict;
+      const input = merged.data;
+      if (current.status === "FINALIZED" && params.payload.activeHostSeats !== undefined) return conflict;
+      const payload = buildActiveUserFairBillingPayload(
+        input,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new SnapshotRepository(
     "R18-F74",
     deps.prisma.alcalenActiveUserFairBillingF74,
     deps.prisma.alcalenUsageLedger

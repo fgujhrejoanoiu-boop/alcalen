@@ -200,11 +200,13 @@ describe("R18-F74 Active-User Fair Billing Meter Prisma Route", () => {
           id: created.data.id,
           expectedVersion: 1,
           status: "CREDITED",
-          activeHostSeats: 6,
+          activeHostSeats: 5,
         }),
       })
     );
     expect(patchRes.status).toBe(200);
+    const updatedInvoice = JSON.parse((await patchRes.clone().json()).data.payloadJson);
+    expect(updatedInvoice).toMatchObject({ billableSeats: 5, netBillableCents: 7500, fairCreditCents: 7500 });
 
     const staleRes = await handlers.PATCH(
       new Request("https://alcalen.test/api/v2/alcalen/fair-billing-meter", {
