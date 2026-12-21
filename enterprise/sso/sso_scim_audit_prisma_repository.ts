@@ -48,7 +48,7 @@ const ssoScimAuditCreateSchema = z.object({
 const ssoScimAuditUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "SYNCED", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
   propagationLatencyMs: z.number().min(0).max(2000).optional(),
 });
 
@@ -82,7 +82,30 @@ function mapScimGroupsToRebacTuples(
 }
 
 function createSsoScimAuditPrismaRouteHandlers(deps: SsoScimAuditPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "REVOKED") return conflict;
+      const measurement = params.payload.propagationLatencyMs;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { rebacTupleCount: 0, rebacTuples: [], issuerAttestation: null },
+        });
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 50 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F27",
     deps.prisma.alcalenEnterpriseScimSyncF27,
     deps.prisma.alcalenUsageLedger

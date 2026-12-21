@@ -253,7 +253,7 @@ describe("R18-F27 SSO (SAML/OIDC), SCIM & Immutable Audit Log Prisma Route Handl
       new Request("https://alcalen.test/api/v2/alcalen/sso-scim-audit", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "SYNCED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
