@@ -186,6 +186,7 @@ function buildEdgeCachingManifest(
     cacheNamespace: input.cacheNamespace,
     routePattern: input.routePattern,
     streamingMode: input.streamingMode,
+    baseTtlSeconds: input.baseTtlSeconds,
     baselineP95Ms: input.baselineP95Ms,
     optimizedP95Ms: input.optimizedP95Ms,
     reductionPercent,
@@ -209,7 +210,37 @@ function buildEdgeCachingManifest(
 }
 
 function createEdgeCachingPrismaRouteHandlers(deps: EdgeCachingPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      if (!Object.keys(params.payload).length) return super.updateWithOptimisticLock(params);
+      if (!prior.baseTtlSeconds && params.payload.baseTtlSeconds === undefined) return conflict;
+      const data = edgeCachingCreateSchema.safeParse({
+        ...prior,
+        ...prior.singleflight,
+        ...prior.cacheStats,
+        cacheTier: prior.ttlPolicy.tier,
+        maxEntriesLru: prior.ttlPolicy.maxEntriesLru,
+        staleWhileRevalidateSeconds: prior.ttlPolicy.staleWhileRevalidateSeconds,
+        ...params.payload,
+      });
+      if (!data.success) return conflict;
+      const payload = buildEdgeCachingManifest(
+        data.data,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F21",
     deps.prisma.alcalenPerfBenchmarkRunF21,
     deps.prisma.alcalenUsageLedger

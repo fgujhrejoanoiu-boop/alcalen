@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as alias from "../../apps/web/app/api/v2/alcalen/edge-caching/route";
 import * as primary from "../../apps/web/app/api/v2/alcalen/edge-caching-streaming-latency-optimization/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F21",
   ["edge-caching-streaming-latency-optimization", primary],
   ["edge-caching", alias],
@@ -31,5 +32,17 @@ verifyFeatureRoutes(
       [{ originFetches: 2000 }, 400],
       [{ routePattern: "//foreign.invalid" }, 400],
     ],
+  },
+  {
+    "binds cache keys to changed policy and keeps latency and TTL consistent": async ({ create, patch }) => {
+      const row = await create({ baseTtlSeconds: 20 });
+      const before = JSON.parse(row.payloadJson);
+      const next = await patch(row, { baseTtlSeconds: 100, optimizedP95Ms: 201 });
+      const after = JSON.parse(next.payloadJson);
+      expect(after.slaCompliant).toBe(false);
+      expect(after.ttlPolicy.effectiveTtlSeconds).toBeGreaterThan(before.ttlPolicy.effectiveTtlSeconds);
+      expect(after.cacheKeyDigest).not.toBe(before.cacheKeyDigest);
+      expect(after.singleflight).toEqual(before.singleflight);
+    },
   }
 );
