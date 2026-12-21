@@ -66,7 +66,7 @@ const desktopSyncCreateSchema = z
 const desktopSyncUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: desktopSyncStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   coldLaunchMs: z.number().min(0).optional(),
   idleRamMb: z.number().min(0).optional(),
 });
@@ -193,7 +193,25 @@ function buildDesktopSyncPayload(
 }
 
 function createDesktopSyncPrismaRouteHandlers(deps: DesktopSyncPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const value = { ...JSON.parse(row.payloadJson), ...params.payload };
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          slaCompliant: value.coldLaunchMs < SLA_MAX_COLD_LAUNCH_MS && value.idleRamMb < SLA_MAX_IDLE_RAM_MB,
+        },
+      });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F39",
     deps.prisma.alcalenDesktopSyncStateF39,
     deps.prisma.alcalenUsageLedger

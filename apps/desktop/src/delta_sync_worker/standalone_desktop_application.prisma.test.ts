@@ -323,7 +323,7 @@ describe("R18-F39 Standalone Desktop Application Prisma Route Suite", () => {
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { ...bearer("tenant-desktop-1", ["operator"]), "content-type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "SYNCED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ACTIVE" }),
       })
     );
     expect(conflictRes.status).toBe(409);
@@ -335,7 +335,7 @@ describe("R18-F39 Standalone Desktop Application Prisma Route Suite", () => {
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "SYNCED",
+          status: "ACTIVE",
           coldLaunchMs: 590,
           idleRamMb: 112,
         }),
@@ -406,7 +406,7 @@ describe("R18-F39 Standalone Desktop Application Prisma Route Suite", () => {
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "AIR_GAPPED",
+          status: "ACTIVE",
         }),
       })
     );

@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/desktop-sync/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/standalone-desktop-application/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F39",
   ["desktop-sync", primary],
   ["standalone-desktop-application", alias],
@@ -39,5 +40,21 @@ verifyFeatureRoutes(
         400,
       ],
     ],
+  },
+  {
+    "checks launch and memory limits independently without accepting device assertions": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "SYNCED" }, 400);
+      await patch(row, { status: "AIR_GAPPED" }, 400);
+      const cold = await patch(row, { coldLaunchMs: 1500 });
+      expect(JSON.parse(cold.payloadJson).slaCompliant).toBe(false);
+      const memory = await patch(cold, { coldLaunchMs: 1499, idleRamMb: 180 });
+      expect(JSON.parse(memory.payloadJson).slaCompliant).toBe(false);
+      const ok = await patch(memory, { idleRamMb: 179 });
+      expect(JSON.parse(ok.payloadJson).slaCompliant).toBe(true);
+    },
   }
 );
