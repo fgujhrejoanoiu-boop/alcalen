@@ -8,6 +8,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -141,7 +142,60 @@ function buildFederationMarketplacePayload(
 }
 
 function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketplacePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  function permitted(tenantId: string, payloadJson: string) {
+    const value = JSON.parse(payloadJson);
+    const grants = partnerCapabilities(tenantId, value.partnerOrgId);
+    return (
+      Array.isArray(value.negotiatedCapabilities) &&
+      value.negotiatedCapabilities.every((item: unknown) => typeof item === "string" && grants.includes(item))
+    );
+  }
+  class FederationRepository extends PrismaAlcalenStateRepository {
+    override async listActive(tenantId: string, status?: string) {
+      const rows = await super.listActive(tenantId, status);
+      return rows.filter((row) => permitted(tenantId, row.payloadJson));
+    }
+    override async findActiveById(tenantId: string, id: string) {
+      const row = await super.findActiveById(tenantId, id);
+      return row && permitted(tenantId, row.payloadJson) ? row : null;
+    }
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const out = await super.createOrDeduplicate(params);
+      if (!permitted(params.tenantId, out.record.payloadJson))
+        throw new AlcalenDomainInvariantError(403, "GRANT_REVOKED", "Partner grant is no longer active");
+      return out;
+    }
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await super.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED") return conflict;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { negotiatedCapabilities: [], federationLinkDigest: null, handshakeSignature: null },
+        });
+      if (!permitted(params.tenantId, row.payloadJson)) return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      const input = federationMarketplaceCreateSchema.parse({ ...prior, ...params.payload });
+      const payload = buildFederationMarketplacePayload(
+        input,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      const grants = payload.negotiatedCapabilities;
+      if (!Array.isArray(grants) || grants.some((value) => !prior.negotiatedCapabilities.includes(value)))
+        return conflict;
+      if ((params.status ?? row.status) === "NEGOTIATED" && !grants.length) return conflict;
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new FederationRepository(
     FEDERATION_MARKETPLACE_FEATURE_ID,
     deps.prisma.alcalenEcosystemFederationLinkF37,
     deps.prisma.alcalenUsageLedger
