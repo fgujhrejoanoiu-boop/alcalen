@@ -236,6 +236,7 @@ function createTestHarness(options?: {
   });
 
   const handlers = createPaymentGatedPrismaRouteHandlers({
+    paymentDb: { $queryRaw: vi.fn().mockResolvedValue([{ id: 1 }]) },
     prisma: {
       alcalenCoreF04State: stateDelegate,
       alcalenUsageLedger: usageLedgerDelegate,
@@ -565,14 +566,14 @@ describe("R18-F04 Payment-Gated Consultations & No-Show (Prisma 4-layer suite)",
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "NO_SHOW_CHARGED",
+          status: "ACTIVE",
         }),
       })
     );
     expect(okPatchRes.status).toBe(200);
     const patched = (await okPatchRes.json()) as { data: AlcalenStateRow };
     expect(patched.data.version).toBe(2);
-    expect(patched.data.status).toBe("NO_SHOW_CHARGED");
+    expect(patched.data.status).toBe("ACTIVE");
     expect(stateDelegate.updateMany).toHaveBeenCalledTimes(1);
 
     const conflictRes = await handlers.PATCH(
@@ -585,7 +586,7 @@ describe("R18-F04 Payment-Gated Consultations & No-Show (Prisma 4-layer suite)",
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "RELEASED",
+          status: "ACTIVE",
         }),
       })
     );

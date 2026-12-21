@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -7,13 +8,14 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 import { intentId } from "./stripe-events";
 
 const paymentGatedCreateSchema = z.object({
-  bookingUid: z.string().min(3),
+  bookingUid: z.string().trim().min(3).max(128),
   amountCents: z.number().int().min(100).max(99999999),
   currency: z.enum(["USD", "EUR", "GBP", "INR"]),
   noShowFeePercent: z.number().int().min(0).max(100),
@@ -24,13 +26,14 @@ const paymentGatedCreateSchema = z.object({
 const paymentGatedUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "CAPTURED", "NO_SHOW_CHARGED", "RELEASED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
 });
 
 type PaymentGatedCreateInput = z.infer<typeof paymentGatedCreateSchema>;
 type PaymentGatedUpdateInput = z.infer<typeof paymentGatedUpdateSchema>;
 
 interface PaymentGatedPrismaDeps {
+  paymentDb: Pick<PrismaTransaction, "$queryRaw">;
   prisma: Pick<AlcalenBatch1PrismaClient, "alcalenCoreF04State" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -43,7 +46,26 @@ interface PaymentGatedPrismaDeps {
 }
 
 function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class ConsultationRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      if (!params.tenantId.startsWith("team-")) return super.createOrDeduplicate(params);
+      if (!deps.paymentDb)
+        throw new AlcalenDomainInvariantError(403, "PAYMENT_UNAVAILABLE", "Team payment unavailable");
+      const payment = paymentGatedCreateSchema.parse(params.payload);
+      const [linked] = await deps.paymentDb.$queryRaw<{ id: number }[]>`
+ SELECT p.id FROM "Payment" p JOIN "Booking" b ON b.id=p."bookingId" JOIN "EventType" e ON e.id=b."eventTypeId"
+ WHERE p."externalId"=${payment.stripePaymentIntentId} AND p."appId"='stripe' AND b.uid=${payment.bookingUid}
+ AND e."teamId"=${Number(params.tenantId.slice(5))} AND p.amount=${payment.amountCents}
+ AND upper(p.currency)=${payment.currency} AND NOT p.refunded AND b.status::text NOT IN ('cancelled','rejected')
+ FOR SHARE OF b,p,e`;
+      if (!linked)
+        throw new AlcalenDomainInvariantError(403, "PAYMENT_UNAVAILABLE", "Team payment unavailable");
+      return super.createOrDeduplicate({ ...params, payload: { ...params.payload, mode: "linked" } });
+    }
+  }
+  const repository = new ConsultationRepository(
     "R18-F04",
     deps.prisma.alcalenCoreF04State,
     deps.prisma.alcalenUsageLedger
@@ -81,6 +103,7 @@ function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
 
       return {
         bookingUid: input.bookingUid,
+        mode: "preview",
         amountCents: input.amountCents,
         currency: input.currency,
         noShowFeePercent: input.noShowFeePercent,

@@ -1,7 +1,9 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { prisma } from "@calcom/prisma";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
+import * as quote from "../../apps/web/app/api/v2/alcalen/payment-gated/route";
 import { POST } from "../../apps/web/app/api/v2/alcalen/payment-gated/webhook/route";
 
 const secret = "whsec_" + randomBytes(32).toString("hex");
@@ -41,6 +43,7 @@ beforeAll(() => {
   if (!runtimeEnv.DATABASE_URL || runtimeEnv.DATABASE_URL !== runtimeEnv.ALCALEN_TEST_DATABASE_URL)
     throw Error("Use a disposable database");
   vi.stubEnv("ALCALEN_STRIPE_CONNECT_WEBHOOK_SECRET", secret);
+  vi.stubEnv("ALCALEN_SIGNING_SECRET", secret);
 });
 afterAll(async () => {
   vi.unstubAllEnvs();
@@ -116,4 +119,84 @@ it("binds the connected account, settles exactly once and preserves a refund aft
       where: { tenantId: "team-" + team.id, featureKey: "stripe-booking" },
     })
   ).toBe(3);
+});
+
+it("checks the team, amount and live grant before linking a quote, including replay", async () => {
+  const team = await prisma.team.create({ data: { name: randomUUID() } });
+  const foreign = await prisma.team.create({ data: { name: randomUUID() } });
+  const admin = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+  await prisma.membership.createMany({
+    data: [team, foreign].map(({ id: teamId }) => ({
+      teamId,
+      userId: admin.id,
+      role: "ADMIN" as const,
+      accepted: true,
+    })),
+  });
+  const eventType = await prisma.eventType.create({
+    data: { slug: randomUUID(), length: 30, title: "Quote", teamId: team.id },
+  });
+  const booking = await prisma.booking.create({
+    data: {
+      uid: randomUUID(),
+      eventTypeId: eventType.id,
+      title: "Quote",
+      startTime: new Date(),
+      endTime: new Date(Date.now() + 1800000),
+    },
+  });
+  await prisma.app.upsert({
+    where: { slug: "stripe" },
+    create: { slug: "stripe", dirName: "stripepayment", categories: ["payment"] },
+    update: {},
+  });
+  const externalId = "pi_" + randomBytes(12).toString("hex");
+  const record = await prisma.payment.create({
+    data: {
+      bookingId: booking.id,
+      appId: "stripe",
+      uid: randomUUID(),
+      externalId,
+      amount: 2200,
+      fee: 0,
+      currency: "usd",
+      data: { stripeAccount: account, livemode: false },
+      success: false,
+      refunded: false,
+    },
+  });
+  const key = randomUUID();
+  const request = (teamId: number, amountCents = 2200) =>
+    quote.POST(
+      new Request("https://calendar.example.invalid/api/v2/alcalen/payment-gated", {
+        method: "POST",
+        headers: {
+          authorization:
+            "Bearer " +
+            issueAlcalenBearerToken(
+              { tenantId: "team-" + teamId, sub: "user-" + admin.id, roles: ["admin"] },
+              secret
+            ),
+          "idempotency-key": key,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          bookingUid: booking.uid,
+          amountCents,
+          currency: "USD",
+          noShowFeePercent: 50,
+          stripePaymentIntentId: externalId,
+        }),
+      })
+    );
+  expect((await request(foreign.id)).status).toBe(403);
+  expect((await request(team.id, 1100)).status).toBe(403);
+  const linked = await request(team.id);
+  expect(linked.status).toBe(201);
+  expect(JSON.parse((await linked.json()).data.payloadJson).mode).toBe("linked");
+  expect((await request(team.id)).status).toBe(200);
+  await prisma.payment.update({ where: { id: record.id }, data: { refunded: true } });
+  expect((await request(team.id)).status).toBe(403);
+  expect(await prisma.alcalenUsageLedger.count({ where: { tenantId: "team-" + team.id } })).toBe(1);
+  expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId: "team-" + foreign.id } })).toBe(0);
 });
