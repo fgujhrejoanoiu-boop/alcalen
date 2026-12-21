@@ -18,19 +18,30 @@ const pollSlotVoteSchema = z.object({
   noVotes: z.number().int().min(0).default(0),
 });
 
-const collectivePollConsensusCreateSchema = z.object({
-  pollTitle: z.string().min(2).max(160),
-  organizerUserId: z.string().min(2).max(128),
-  requiredQuorum: z.number().int().min(1).max(200),
-  externalParticipantCount: z.number().int().min(1).max(200),
-  candidateSlots: z.array(pollSlotVoteSchema).min(1).max(30),
-  autoBookOnQuorum: z.boolean().default(true),
-  deadlineIso: z.string().datetime(),
-  idempotencyKey: z.string().min(4).optional(),
-  pollNodes: z.array(z.string()).optional(),
-  pollEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const collectivePollConsensusCreateSchema = z
+  .object({
+    pollTitle: z.string().min(2).max(160),
+    organizerUserId: z.string().min(2).max(128),
+    requiredQuorum: z.number().int().min(1).max(200),
+    externalParticipantCount: z.number().int().min(1).max(200),
+    candidateSlots: z.array(pollSlotVoteSchema).min(1).max(30),
+    autoBookOnQuorum: z.boolean().default(true),
+    deadlineIso: z.string().datetime(),
+    idempotencyKey: z.string().min(4).optional(),
+    pollNodes: z.array(z.string()).optional(),
+    pollEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) =>
+      v.requiredQuorum <= v.externalParticipantCount &&
+      new Set(v.candidateSlots.map((slot) => Date.parse(slot.slotIso))).size === v.candidateSlots.length &&
+      v.candidateSlots.every(
+        (slot) =>
+          Date.parse(slot.slotIso) > Date.parse(v.deadlineIso) &&
+          slot.yesVotes + slot.ifNeedBeVotes + slot.noVotes <= v.externalParticipantCount
+      ),
+    "Invalid poll deadline, slots or votes"
+  );
 const collectivePollConsensusUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -67,18 +78,29 @@ function evaluateCollectivePollConsensus(
   signingSecret: string
 ): PollConsensusEvaluation {
   let winningSlot = input.candidateSlots[0];
-  let bestScore = -1;
+  let bestScore = Number.NEGATIVE_INFINITY;
 
   for (const slot of input.candidateSlots) {
     const score = slot.yesVotes * 2 + slot.ifNeedBeVotes - slot.noVotes;
-    if (score > bestScore) {
+    if (
+      score > bestScore ||
+      (score === bestScore && Date.parse(slot.slotIso) < Date.parse(winningSlot.slotIso))
+    ) {
       bestScore = score;
       winningSlot = slot;
     }
   }
 
   const quorumSatisfied = winningSlot.yesVotes >= input.requiredQuorum;
-  const canonical = `${tenantId}|${input.pollTitle}|${winningSlot.slotIso}|${winningSlot.yesVotes}|${input.requiredQuorum}|${input.deadlineIso}`;
+  const canonical = JSON.stringify([
+    tenantId,
+    input.organizerUserId,
+    input.pollTitle,
+    input.requiredQuorum,
+    input.externalParticipantCount,
+    input.deadlineIso,
+    input.candidateSlots.slice().sort((a, b) => Date.parse(a.slotIso) - Date.parse(b.slotIso)),
+  ]);
   const pollBallotDigest = createHash("sha256").update(canonical).digest("hex");
   const consensusSignature = createHmac("sha256", signingSecret).update(pollBallotDigest).digest("hex");
 
