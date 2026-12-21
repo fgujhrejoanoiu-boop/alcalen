@@ -45,3 +45,11 @@
 **/*.test.*
 **/*.test-suite.*
 **/*.integration-test.*
+
+# Alcalen Engineering Standards, CI Gate & Core Modules
+/.github/workflows/alcalen-verification-gate.yml @fgujhrejoanoiu-boop
+/scripts/ci/verify-pr-evidence.mjs @fgujhrejoanoiu-boop
+/docs/engineering/ @fgujhrejoanoiu-boop
+/ci/ @fgujhrejoanoiu-boop
+/apps/api/v2/src/modules/alcalen/ @fgujhrejoanoiu-boop
+/core/ @fgujhrejoanoiu-boop
