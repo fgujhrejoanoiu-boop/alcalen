@@ -249,8 +249,8 @@ describe("R18-F13 R03 CloudEvents & Durable Workflow Bridge — Live Prisma & Ro
         body: JSON.stringify({
           id: createdJson.data.id,
           expectedVersion: 1,
-          status: "DISPATCHED",
-          outboxState: "DISPATCHED",
+          status: "ENQUEUED",
+          outboxState: "ENQUEUED",
         }),
       })
     );

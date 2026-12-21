@@ -14,29 +14,34 @@ import {
 const OUTBOX_BATCH_STATES = ["ENQUEUED", "DISPATCHED", "DEAD_LETTER"] as const;
 type OutboxBatchState = (typeof OUTBOX_BATCH_STATES)[number];
 
-const r03CloudEventsCreateSchema = z.object({
-  workflowId: z.string().min(2),
-  targetBridge: z.enum(["n8n", "temporal", "inngest", "webhook"]),
-  source: z.string().min(2).default("/alcalen/workflows/cloudevents-bridge"),
-  eventType: z.string().min(3).default("com.meridian.r18.r03_cloudevents_durable_workflow_bridge.v1"),
-  eventData: z.record(z.unknown()).default({}),
-  eventTimeIso: z.string().datetime().optional(),
-  outboxState: z.enum(OUTBOX_BATCH_STATES).optional(),
-  attempt: z.number().int().min(1).max(20).default(1),
-  maxAttempts: z.number().int().min(1).max(20).default(5),
-  baseDelayMs: z.number().int().min(100).max(60_000).default(1000),
-  maxDelayMs: z.number().int().min(1000).max(3_600_000).default(60_000),
-  batchSize: z.number().int().min(1).max(500).default(25),
-  idempotencyKey: z.string().min(4).optional(),
-  workflowNodes: z.array(z.string().min(1)).optional(),
-  workflowEdges: z.array(z.object({ from: z.string().min(1), to: z.string().min(1) })).optional(),
-});
+const r03CloudEventsCreateSchema = z
+  .object({
+    workflowId: z.string().min(2),
+    targetBridge: z.enum(["n8n", "temporal", "inngest", "webhook"]),
+    source: z.string().min(2).default("/alcalen/workflows/cloudevents-bridge"),
+    eventType: z.string().min(3).default("com.meridian.r18.r03_cloudevents_durable_workflow_bridge.v1"),
+    eventData: z.record(z.unknown()).default({}),
+    eventTimeIso: z.string().datetime().optional(),
+    outboxState: z.literal("ENQUEUED").optional(),
+    attempt: z.number().int().min(1).max(20).default(1),
+    maxAttempts: z.number().int().min(1).max(20).default(5),
+    baseDelayMs: z.number().int().min(100).max(60_000).default(1000),
+    maxDelayMs: z.number().int().min(1000).max(3_600_000).default(60_000),
+    batchSize: z.number().int().min(1).max(500).default(25),
+    idempotencyKey: z.string().min(4).optional(),
+    workflowNodes: z.array(z.string().min(1)).optional(),
+    workflowEdges: z.array(z.object({ from: z.string().min(1), to: z.string().min(1) })).optional(),
+  })
+  .refine(
+    (input) => input.attempt <= input.maxAttempts && input.baseDelayMs <= input.maxDelayMs,
+    "Invalid retry limits"
+  );
 
 const r03CloudEventsUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "ENQUEUED", "DISPATCHED", "DEAD_LETTER", "DEGRADED_FALLBACK"]).optional(),
-  outboxState: z.enum(OUTBOX_BATCH_STATES).optional(),
+  status: z.enum(["ACTIVE", "ENQUEUED", "DEAD_LETTER", "DEGRADED_FALLBACK"]).optional(),
+  outboxState: z.enum(["ENQUEUED", "DEAD_LETTER"]).optional(),
   attempt: z.number().int().min(1).max(20).optional(),
   deadLetterReason: z.string().min(2).max(500).optional(),
 });
@@ -129,7 +134,10 @@ function buildOutboxCloudEvent(params: {
 }): OutboxCloudEventRecord {
   const time = params.timeIso ?? new Date().toISOString();
   const idDigest = createHash("sha256")
-    .update(`${params.tenantId}:${params.workflowId}:${params.type}:${time}`, "utf8")
+    .update(
+      JSON.stringify([params.tenantId, params.workflowId, params.type, time, params.source, params.data]),
+      "utf8"
+    )
     .digest("hex");
   const id = `ce-${idDigest.slice(0, 24)}`;
   const canonical = JSON.stringify({
