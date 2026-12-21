@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { decode } from "next-auth/jwt";
 import {
   type AlcalenRole,
   type AuthErrorBody,
@@ -15,45 +16,77 @@ interface PrismaMembershipRecord {
 }
 
 interface PrismaApiKeyRecord {
+  hashedKey?: string;
   id: string;
   userId: number;
   teamId: number | null;
-  hashedKey: string;
   expiresAt: Date | null;
   user?: {
     id: number;
+    locked?: boolean;
     teams?: PrismaMembershipRecord[];
   } | null;
 }
 
 interface PrismaSessionRecord {
+  sessionToken?: string;
   id: string;
-  sessionToken: string;
   userId: number;
   expires: Date;
   user?: {
     id: number;
+    locked?: boolean;
     teams?: PrismaMembershipRecord[];
   } | null;
 }
+
+const principalSelect = {
+  id: true,
+  locked: true,
+  teams: { where: { accepted: true }, select: { teamId: true, userId: true, accepted: true, role: true } },
+} as const;
+const keySelect = {
+  id: true,
+  userId: true,
+  teamId: true,
+  expiresAt: true,
+  user: { select: principalSelect },
+} as const;
+const sessionSelect = {
+  id: true,
+  userId: true,
+  expires: true,
+  user: { select: principalSelect },
+} as const;
 
 interface AlcalenAuthPrismaClient {
   apiKey: {
     findUnique(args: {
       where: { hashedKey: string };
-      include: { user: { include: { teams: true } } };
+      select: typeof keySelect;
     }): Promise<PrismaApiKeyRecord | null>;
-    update?(args: { where: { id: string }; data: { lastUsedAt: Date } }): Promise<unknown>;
+    update?(args: {
+      where: { id: string };
+      data: { lastUsedAt: Date };
+      select: { id: true };
+    }): Promise<unknown>;
+  };
+  user?: {
+    findUnique(args: {
+      where: { id: number };
+      select: typeof principalSelect;
+    }): Promise<PrismaSessionRecord["user"]>;
   };
   session: {
     findUnique(args: {
       where: { sessionToken: string };
-      include: { user: { include: { teams: true } } };
+      select: typeof sessionSelect;
     }): Promise<PrismaSessionRecord | null>;
   };
   membership: {
     findFirst(args: {
       where: { userId: number; teamId: number; accepted: boolean };
+      select: typeof principalSelect.teams.select;
     }): Promise<PrismaMembershipRecord | null>;
   };
 }
@@ -61,6 +94,8 @@ interface AlcalenAuthPrismaClient {
 interface DbAuthResolverOptions {
   prisma: AlcalenAuthPrismaClient;
   signingSecret: string;
+  sessionSecret?: string;
+  apiKeyPrefix?: string;
   nowMs?: () => number;
 }
 
@@ -99,17 +134,21 @@ function getHeader(headers: Record<string, string | string[] | undefined>, name:
 
 function extractSessionCookie(cookieHeader: string | undefined): string | undefined {
   if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(";")) {
-    const eqIndex = part.indexOf("=");
-    if (eqIndex <= 0) continue;
-    const key = part.slice(0, eqIndex).trim();
-    const val = part.slice(eqIndex + 1).trim();
-    if (
-      key === "next-auth.session-token" ||
-      key === "__Secure-next-auth.session-token" ||
-      key === "alcalen.session-token"
-    ) {
-      return val;
+  const parts = cookieHeader.split(";").map((pair) => pair.trim());
+  for (const key of [
+    "__Secure-next-auth.session-token",
+    "next-auth.session-token",
+    "alcalen.session-token",
+  ]) {
+    const single = parts.find((pair) => pair.startsWith(`${key}=`));
+    if (single) return single.slice(key.length + 1);
+    const chunks = parts.filter((pair) => pair.startsWith(`${key}.`));
+    if (chunks.length) {
+      const ordered = Array.from({ length: chunks.length }, (_, i) =>
+        chunks.find((pair) => pair.startsWith(`${key}.${i}=`))
+      );
+      if (ordered.some((part) => !part)) return undefined;
+      return ordered.map((part) => part?.slice(part.indexOf("=") + 1)).join("");
     }
   }
   return undefined;
@@ -142,7 +181,7 @@ function resolveRolesFromMemberships(
 function parseTeamIdFromTenant(tenantId: string | undefined): number | null {
   if (!tenantId) return null;
   const stripped = tenantId.startsWith("team-") ? tenantId.slice(5) : tenantId;
-  return /^\d+$/.test(stripped) ? Number.parseInt(stripped, 10) : null;
+  return /^[1-9]\d{0,9}$/.test(stripped) && Number(stripped) <= 2147483647 ? Number(stripped) : null;
 }
 
 function failAuth(status: 401 | 403, code: AuthErrorBody["error"]["code"], message: string): GuardDecision {
@@ -182,20 +221,28 @@ async function resolveApiKeyDecision(
   options: DbAuthResolverOptions,
   request: DbGuardRequest
 ): Promise<GuardDecision> {
-  const hashedKey = sha256Hex(rawApiKey);
+  const prefix = options.apiKeyPrefix ?? "cal_";
+  const key = rawApiKey.startsWith(prefix) ? rawApiKey.slice(prefix.length) : rawApiKey;
+  if (!key) return failAuth(401, "INVALID_TOKEN", "Invalid API key");
+  const hashedKey = sha256Hex(key);
   const record = await options.prisma.apiKey.findUnique({
     where: { hashedKey },
-    include: { user: { include: { teams: true } } },
+    select: keySelect,
   });
-  if (!record) return failAuth(401, "INVALID_TOKEN", "API key not found in database");
+  if (!record?.user || record.user.locked || record.user.id !== record.userId)
+    return failAuth(401, "INVALID_TOKEN", "Invalid API key");
   if (record.expiresAt && record.expiresAt.getTime() <= now) {
     return failAuth(401, "TOKEN_EXPIRED", "API key has expired");
   }
   const tenantId = record.teamId !== null ? `team-${record.teamId}` : `user-${record.userId}`;
-  const roles = resolveRolesFromMemberships(record.user?.teams, record.teamId);
-  if (roles.length === 0 && record.teamId === null) roles.push("member");
+  const roles: AlcalenRole[] =
+    record.teamId === null ? ["member"] : resolveRolesFromMemberships(record.user.teams, record.teamId);
   if (options.prisma.apiKey.update) {
-    await options.prisma.apiKey.update({ where: { id: record.id }, data: { lastUsedAt: new Date(now) } });
+    await options.prisma.apiKey.update({
+      where: { id: record.id },
+      data: { lastUsedAt: new Date(now) },
+      select: { id: true },
+    });
   }
   return enforceTenantAndRole(
     {
@@ -216,11 +263,28 @@ async function resolveSessionDecision(
   options: DbAuthResolverOptions,
   request: DbGuardRequest
 ): Promise<GuardDecision> {
-  const session = await options.prisma.session.findUnique({
-    where: { sessionToken },
-    include: { user: { include: { teams: true } } },
-  });
-  if (!session) return failAuth(401, "INVALID_TOKEN", "Session token not found");
+  let session: PrismaSessionRecord | null;
+  if (options.sessionSecret && options.prisma.user && sessionToken.split(".").length === 5) {
+    const claims = await decode({ token: sessionToken, secret: options.sessionSecret }).catch(() => null);
+    const userId = Number(claims?.id);
+    if (
+      !claims ||
+      claims.impersonatedBy ||
+      !Number.isSafeInteger(userId) ||
+      userId < 1 ||
+      typeof claims.exp !== "number" ||
+      !Number.isFinite(claims.exp)
+    ) {
+      return failAuth(401, "INVALID_TOKEN", "Invalid session");
+    }
+    const user = await options.prisma.user.findUnique({ where: { id: userId }, select: principalSelect });
+    session = { id: String(userId), userId, user, expires: new Date(claims.exp * 1000) };
+  } else {
+    session = await options.prisma.session.findUnique({ where: { sessionToken }, select: sessionSelect });
+  }
+  if (!session?.user || session.user.locked || session.user.id !== session.userId) {
+    return failAuth(401, "INVALID_TOKEN", "Invalid session");
+  }
   if (session.expires.getTime() <= now) return failAuth(401, "TOKEN_EXPIRED", "Session has expired");
 
   const rawRequestedTenant = request.requestedTenantId ?? getHeader(request.headers, "x-tenant-id");
@@ -234,6 +298,7 @@ async function resolveSessionDecision(
   } else if (requestedTeamId !== null) {
     const membership = await options.prisma.membership.findFirst({
       where: { userId: session.userId, teamId: requestedTeamId, accepted: true },
+      select: principalSelect.teams.select,
     });
     if (!membership) {
       return failAuth(
@@ -246,11 +311,13 @@ async function resolveSessionDecision(
     const mapped = mapMembershipRole(membership.role);
     roles = mapped ? [mapped] : [];
   } else {
-    const firstAccepted = session.user?.teams?.find((m) => m.accepted);
-    if (firstAccepted) {
-      tenantId = `team-${firstAccepted.teamId}`;
-      const mapped = mapMembershipRole(firstAccepted.role);
-      roles = mapped ? [mapped] : [];
+    if (rawRequestedTenant !== undefined) return failAuth(403, "TENANT_MISMATCH", "Invalid tenant");
+    const accepted = session.user.teams?.filter((m) => m.accepted) ?? [];
+    if (accepted.length > 1) return failAuth(403, "TENANT_MISMATCH", "Select an explicit tenant");
+    if (accepted.length === 1) {
+      tenantId = `team-${accepted[0].teamId}`;
+      const role = mapMembershipRole(accepted[0].role);
+      roles = role ? [role] : [];
     } else {
       roles = ["member"];
     }
@@ -289,8 +356,9 @@ function createDbAlcalenAuthResolver(options: DbAuthResolverOptions) {
       );
     }
 
+    if (rawApiKey && rawAuth) return failAuth(401, "INVALID_TOKEN", "Use one credential");
     if (rawApiKey) return resolveApiKeyDecision(rawApiKey, now, options, request);
-    if (sessionToken) return resolveSessionDecision(sessionToken, now, options, request);
+    if (!rawAuth && sessionToken) return resolveSessionDecision(sessionToken, now, options, request);
 
     return enforceAlcalenAuth(
       {

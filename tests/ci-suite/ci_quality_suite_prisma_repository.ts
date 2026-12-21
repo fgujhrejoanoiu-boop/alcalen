@@ -11,24 +11,33 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const ciQualityCreateSchema = z.object({
-  pipelineId: z.string().min(2).max(128),
-  commitSha: z.string().regex(/^[a-f0-9]{7,40}$/i),
-  contractTestsPassed: z.number().int().min(0),
-  contractTestsTotal: z.number().int().min(1),
-  idorFuzzCasesPassed: z.number().int().min(0),
-  idorFuzzCasesTotal: z.number().int().min(1),
-  schemaDriftCount: z.number().int().min(0).default(0),
-  runtimeSeconds: z.number().min(0).max(3600),
-  idempotencyKey: z.string().min(4).optional(),
-  stageNodes: z.array(z.string()).optional(),
-  stageEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const ciQualityCreateSchema = z
+  .object({
+    pipelineId: z.string().min(2).max(128),
+    commitSha: z.string().regex(/^[a-f0-9]{7,40}$/i),
+    contractTestsPassed: z.number().int().min(0),
+    contractTestsTotal: z.number().int().min(1),
+    idorFuzzCasesPassed: z.number().int().min(0),
+    idorFuzzCasesTotal: z.number().int().min(1),
+    schemaDriftCount: z.number().int().min(0).default(0),
+    runtimeSeconds: z.number().min(0).max(3600),
+    idempotencyKey: z.string().min(4).optional(),
+    stageNodes: z.array(z.string()).optional(),
+    stageEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (data) =>
+      data.contractTestsPassed <= data.contractTestsTotal &&
+      data.idorFuzzCasesPassed <= data.idorFuzzCasesTotal &&
+      Number.isSafeInteger(data.contractTestsTotal) &&
+      Number.isSafeInteger(data.idorFuzzCasesTotal),
+    "Invalid passing test count"
+  );
 
 const ciQualityUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "PASSED", "FAILED_GATE", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "FAILED_GATE", "DEGRADED_FALLBACK"]).optional(),
   schemaDriftCount: z.number().int().min(0).optional(),
 });
 
@@ -96,7 +105,20 @@ function createCiQualitySuitePrismaRouteHandlers(deps: CiQualitySuitePrismaDeps)
     computeDomainPayload: (input, actor, degraded) => {
       const evaluation = evaluateCiQualityGate(input);
       const snapshotDigest = createHash("sha256")
-        .update(`${actor.tenantId}:${input.pipelineId}:${input.commitSha}:${evaluation.gateDecision}`)
+        .update(
+          JSON.stringify([
+            actor.tenantId,
+            input.pipelineId,
+            input.commitSha,
+            input.contractTestsPassed,
+            input.contractTestsTotal,
+            input.idorFuzzCasesPassed,
+            input.idorFuzzCasesTotal,
+            input.runtimeSeconds,
+            input.schemaDriftCount,
+            evaluation.gateDecision,
+          ])
+        )
         .digest("hex");
       return {
         contractVersion: "internal.core.v1",
@@ -106,7 +128,7 @@ function createCiQualitySuitePrismaRouteHandlers(deps: CiQualitySuitePrismaDeps)
         slaRuntimeCompliant: evaluation.slaRuntimeCompliant,
         failureReasons: evaluation.reasons,
         snapshotDigest,
-        hermeticFixturesVerified: !degraded,
+        hermeticFixturesVerified: false,
         degradedFallback: degraded,
       };
     },
