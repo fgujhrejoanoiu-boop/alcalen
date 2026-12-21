@@ -126,37 +126,71 @@ function dispatchInstantCallQueue(input: {
   };
 }
 
-function createLiveInstantCallQueuePrismaRouteHandlers(deps: LiveInstantCallQueuePrismaDeps) {
-  class CallRepository extends PrismaAlcalenStateRepository {
-    override async updateWithOptimisticLock(
-      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
-    ) {
-      const prior = await this.findActiveById(params.tenantId, params.id);
-      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
-      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (prior.version !== params.expectedVersion || prior.status === "CANCELLED") return conflict;
-      if (params.payload.callConsentBannerAccepted === false || params.status === "CANCELLED")
-        return super.updateWithOptimisticLock({
-          ...params,
-          status: "CANCELLED",
-          payload: {
-            assignedRepId: null,
-            r27RoomId: null,
-            callConsentBannerAccepted: false,
-            callConsentBannerVerified: false,
-            queueAction: "CONSENT_REQUIRED",
-            fallbackSlotUrl: null,
-          },
-        });
-      const old = JSON.parse(prior.payloadJson);
-      if (
-        (params.status === "CONNECTED" || params.status === "RINGING") &&
-        (!old.callConsentBannerVerified || !old.assignedRepId)
-      )
-        return conflict;
-      return super.updateWithOptimisticLock(params);
+class CallRepository extends PrismaAlcalenStateRepository {
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const prior = await this.findActiveById(params.tenantId, params.id);
+    if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+    const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (
+      prior.version !== params.expectedVersion ||
+      prior.status === "CANCELLED" ||
+      prior.status === "COMPLETED"
+    )
+      return conflict;
+    if (params.payload.callConsentBannerAccepted === false || params.status === "CANCELLED")
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: "CANCELLED",
+        payload: {
+          assignedRepId: null,
+          r27RoomId: null,
+          callConsentBannerAccepted: false,
+          callConsentBannerVerified: false,
+          queueAction: "CONSENT_REQUIRED",
+          fallbackSlotUrl: null,
+          queueDigest: null,
+          onlineReps: [],
+          r27InstantJoinAttestation: null,
+          instantSlotBookFallbackActive: false,
+        },
+      });
+    const old = JSON.parse(prior.payloadJson);
+    if (
+      (params.status === "CONNECTED" || params.status === "RINGING") &&
+      (!old.callConsentBannerVerified || !old.assignedRepId)
+    )
+      return conflict;
+    if (params.status === "COMPLETED") {
+      if (prior.status !== "CONNECTED") return conflict;
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          assignedRepId: null,
+          onlineReps: [],
+          r27RoomId: null,
+          r27InstantJoinAttestation: null,
+          queueDigest: null,
+          queueAction: "COMPLETED",
+        },
+      });
     }
+    const responseSeconds = params.payload.connectLatencySec ?? old.connectLatencySec;
+    const pickupRate = params.payload.pickupRatePct ?? old.pickupRatePct;
+    return super.updateWithOptimisticLock({
+      ...params,
+      payload: {
+        ...params.payload,
+        connectSlaMet: Number(responseSeconds) < 20,
+        pickupKpiMet: Number(pickupRate) >= 65,
+      },
+    });
   }
+}
+
+function createLiveInstantCallQueuePrismaRouteHandlers(deps: LiveInstantCallQueuePrismaDeps) {
   const repository = new CallRepository(
     "R18-F59",
     deps.prisma.alcalenLiveInstantCallQueueF59,
@@ -209,7 +243,7 @@ function createLiveInstantCallQueuePrismaRouteHandlers(deps: LiveInstantCallQueu
         pickupKpiMet: decision.pickupKpiMet,
         fallbackSlotUrl: decision.fallbackSlotUrl,
         queueDigest,
-        r27InstantJoinAttestation,
+        r27InstantJoinAttestation: decision.r27RoomId ? r27InstantJoinAttestation : null,
       };
     },
   });
