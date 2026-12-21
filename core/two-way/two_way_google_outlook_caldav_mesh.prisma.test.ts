@@ -252,7 +252,7 @@ describe("R18-F08 Two-Way Google/Outlook/CalDAV Mesh — Live Prisma & Route Sui
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "SYNCED",
+          status: "ACTIVE",
           syncCursor: "delta-token-02",
         }),
       })

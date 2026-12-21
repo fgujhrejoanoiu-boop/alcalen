@@ -24,7 +24,7 @@ const twoWayMeshCreateSchema = z.object({
 const twoWayMeshUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "SYNCED", "CONFLICT", "PAUSED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "CONFLICT", "PAUSED", "DEGRADED_FALLBACK"]).optional(),
   syncCursor: z.string().trim().min(1).max(4096).optional(),
 });
 
