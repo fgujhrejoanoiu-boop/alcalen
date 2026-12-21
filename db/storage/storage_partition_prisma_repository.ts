@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch4PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -19,13 +19,13 @@ const storagePartitionCreateSchema = z.object({
   tableName: z
     .string()
     .min(2)
-    .max(64)
+    .max(48)
     .regex(/^[a-z][a-z0-9_]*$/),
   shardCount: z.number().int().min(1).max(4096).default(16),
   partitionMonth: z.string().regex(/^\d{4}[_-](0[1-9]|1[0-2])$/),
   backupBucket: z.string().min(3).max(128),
-  pitrTargetIso: z.string().min(10).optional(),
-  retentionDays: z.number().int().min(1).max(36500).default(90),
+  pitrTargetIso: z.string().datetime().optional(),
+  retentionDays: z.number().int().min(MIN_RETENTION_DAYS).max(MAX_RETENTION_DAYS).default(90),
   p95ReadLatencyMs: z.number().nonnegative().default(42),
   idempotencyKey: z.string().min(4).optional(),
   dependencyNodes: z.array(z.string()).optional(),
@@ -36,7 +36,7 @@ const storagePartitionUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "ARCHIVED", "RESTORING", "DEGRADED_FALLBACK"]).optional(),
-  retentionDays: z.number().int().min(1).max(36500).optional(),
+  retentionDays: z.never().optional(),
   p95ReadLatencyMs: z.number().nonnegative().optional(),
 });
 
@@ -80,9 +80,8 @@ function computePitrBackupChecksum(params: {
     params.backupBucket,
     params.pitrTargetIso,
     String(params.retentionDays),
-    params.signingSecret,
-  ].join(":");
-  return createHash("sha256").update(material).digest("hex");
+  ];
+  return createHmac("sha256", params.signingSecret).update(JSON.stringify(material)).digest("hex");
 }
 
 function evaluateRetentionPolicy(retentionDays: number): {
@@ -123,7 +122,7 @@ function createStoragePartitionPrismaRouteHandlers(deps: StoragePartitionPrismaD
     computeDomainPayload: (input, actor, degraded) => {
       const shardBucket = computeTenantShardBucket(actor.tenantId, input.shardCount);
       const partitionKey = buildTimeRangePartitionKey(input.tableName, shardBucket, input.partitionMonth);
-      const pitrTargetIso = input.pitrTargetIso ?? "2026-12-19T00:00:00.000Z";
+      const pitrTargetIso = input.pitrTargetIso ?? new Date().toISOString();
       const backupChecksumSha256 = computePitrBackupChecksum({
         tenantId: actor.tenantId,
         partitionKey,
