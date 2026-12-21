@@ -25,24 +25,44 @@ const desktopOpKindSchema = z.enum(["booking_upsert", "availability_update"]);
 
 const desktopPendingOpSchema = z.object({
   opId: z.string().min(1),
-  seq: z.number().int().min(0),
+  seq: z.number().int().safe().min(0),
   kind: desktopOpKindSchema,
 });
 
-const desktopSyncCreateSchema = z.object({
-  deviceId: z.string().min(1),
-  platformOs: platformOsSchema,
-  airGappedMode: z.boolean().default(false),
-  keychainProvider: keychainProviderSchema,
-  lastSeq: z.number().int().min(0),
-  pendingOps: z.array(desktopPendingOpSchema).default([]),
-  coldLaunchMs: z.number().min(0).default(640),
-  idleRamMb: z.number().min(0).default(118),
-  idempotencyKey: z.string().min(4).optional(),
-  syncNodes: z.array(z.string()).optional(),
-  syncEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const desktopSyncCreateSchema = z
+  .object({
+    deviceId: z.string().min(1),
+    platformOs: platformOsSchema,
+    airGappedMode: z.boolean().default(false),
+    keychainProvider: keychainProviderSchema,
+    lastSeq: z.number().int().safe().min(0),
+    pendingOps: z.array(desktopPendingOpSchema).max(1000).default([]),
+    coldLaunchMs: z.number().min(0).default(640),
+    idleRamMb: z.number().min(0).default(118),
+    idempotencyKey: z.string().min(4).optional(),
+    syncNodes: z.array(z.string()).optional(),
+    syncEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const store = { macos: "apple_keychain", windows: "windows_credential_manager", linux: "libsecret" }[
+      v.platformOs
+    ];
+    if (store !== v.keychainProvider) return false;
+    let next = v.lastSeq;
+    const seen = new Map<string, string>();
+    for (const op of v.pendingOps.slice().sort((a, b) => a.seq - b.seq)) {
+      const signature = JSON.stringify([op.kind, op.seq]);
+      if (seen.has(op.opId)) {
+        if (seen.get(op.opId) !== signature) return false;
+        continue;
+      }
+      seen.set(op.opId, signature);
+      if (op.seq <= v.lastSeq) continue;
+      if (op.seq !== next + 1) return false;
+      next = op.seq;
+    }
+    return true;
+  }, "Invalid platform keychain or discontinuous delta sequence");
 const desktopSyncUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
