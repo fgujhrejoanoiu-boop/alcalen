@@ -17,11 +17,27 @@ const emailEdgeNegotiatorCreateSchema = z.object({
   locale: z.string().min(2).max(16).default("en-US"),
   dkimVerified: z.boolean(),
   spfVerified: z.boolean(),
-  detectedTimezone: z.string().min(1).max(64).optional(),
+  detectedTimezone: z
+    .string()
+    .min(1)
+    .max(64)
+    .refine((zone) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: zone });
+        return !/^[+-]/.test(zone);
+      } catch {
+        return false;
+      }
+    }, "Unknown time zone")
+    .optional(),
   timezoneAmbiguous: z.boolean().default(false),
-  proposedSlots: z.array(z.string().min(1).max(64)).min(1).max(10),
+  proposedSlots: z
+    .array(z.string().datetime())
+    .min(1)
+    .max(10)
+    .refine((v) => new Set(v.map((d) => Date.parse(d))).size === v.length, "Duplicate instant"),
   responseLatencyMs: z.number().int().min(1).max(120_000).default(4200),
-  r26ContactId: z.string().min(1).max(64).default("r26_contact_default"),
+  r26ContactId: z.string().trim().min(1).max(64).optional(),
   r38ModelProfile: z.string().min(1).max(64).default("r38-negotiator-v2"),
   idempotencyKey: z.string().min(4).optional(),
   negotiationNodes: z.array(z.string()).optional(),
