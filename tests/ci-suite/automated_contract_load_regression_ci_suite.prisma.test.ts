@@ -201,7 +201,7 @@ describe("R18-F15 Automated Contract, Load & Regression CI Suite Prisma Route Su
       gateDecision: string;
       slaRuntimeCompliant: boolean;
     };
-    expect(payload.gateDecision).toBe("PASSED");
+    expect(payload.gateDecision).toBe("UNVERIFIED");
     expect(payload.slaRuntimeCompliant).toBe(true);
 
     const driftRes = await handlers.POST(

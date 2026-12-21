@@ -38,7 +38,7 @@ const ciQualityUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "FAILED_GATE", "DEGRADED_FALLBACK"]).optional(),
-  schemaDriftCount: z.number().int().min(0).optional(),
+  schemaDriftCount: z.never().optional(),
 });
 
 type CiQualityCreateInput = z.infer<typeof ciQualityCreateSchema>;
@@ -83,7 +83,28 @@ function evaluateCiQualityGate(input: CiQualityCreateInput): {
 }
 
 function createCiQualitySuitePrismaRouteHandlers(deps: CiQualitySuitePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "FAILED_GATE")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "FAILED_GATE")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            gateDecision: "FAILED_GATE",
+            failureReasons: ["MANUAL_FAILURE"],
+            snapshotDigest: null,
+            hermeticFixturesVerified: false,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F15",
     deps.prisma.alcalenCiQualitySnapshotF15,
     deps.prisma.alcalenUsageLedger
@@ -124,7 +145,7 @@ function createCiQualitySuitePrismaRouteHandlers(deps: CiQualitySuitePrismaDeps)
         contractVersion: "internal.core.v1",
         pipelineId: input.pipelineId,
         commitSha: input.commitSha,
-        gateDecision: evaluation.gateDecision,
+        gateDecision: evaluation.gateDecision === "PASSED" ? "UNVERIFIED" : "FAILED_GATE",
         slaRuntimeCompliant: evaluation.slaRuntimeCompliant,
         failureReasons: evaluation.reasons,
         snapshotDigest,
