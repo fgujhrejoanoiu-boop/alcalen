@@ -12,11 +12,11 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const oooAutoReassignHandoffCreateSchema = z.object({
-  primaryHostUserId: z.string().min(2).max(128),
-  backupHostUserId: z.string().min(2).max(128),
+  primaryHostUserId: z.string().trim().min(2).max(128),
+  backupHostUserId: z.string().trim().min(2).max(128),
   oooStartIso: z.string().datetime(),
   oooEndIso: z.string().datetime(),
-  affectedBookingCount: z.number().int().min(0).default(3),
+  affectedBookingCount: z.number().int().safe().min(0).default(0),
   handoffStrategy: z
     .enum(["round_robin_backup", "named_delegate", "queue_fallback"])
     .default("named_delegate"),
@@ -31,7 +31,7 @@ const oooAutoReassignHandoffUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "REASSIGNED", "COMPLETED", "CANCELLED", "DEGRADED_FALLBACK"]).optional(),
-  affectedBookingCount: z.number().int().min(0).optional(),
+  affectedBookingCount: z.number().int().safe().min(0).optional(),
 });
 
 type OooAutoReassignHandoffCreateInput = z.infer<typeof oooAutoReassignHandoffCreateSchema>;
@@ -109,7 +109,34 @@ function buildOooHandoffPayload(
 }
 
 function createOooAutoReassignHandoffPrismaRouteHandlers(deps: OooAutoReassignHandoffPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class SnapshotRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (current.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(current.payloadJson);
+      const merged = oooAutoReassignHandoffCreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!merged.success) return conflict;
+      const input = merged.data;
+      if (
+        (params.status === "REASSIGNED" || params.status === "COMPLETED") &&
+        (input.primaryHostUserId === input.backupHostUserId ||
+          Date.parse(input.oooStartIso) >= Date.parse(input.oooEndIso))
+      )
+        return conflict;
+      const payload = buildOooHandoffPayload(
+        input,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new SnapshotRepository(
     "R18-F73",
     deps.prisma.alcalenOooAutoReassignHandoffF73,
     deps.prisma.alcalenUsageLedger
