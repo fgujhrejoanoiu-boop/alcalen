@@ -15,7 +15,7 @@ const fallbackProviderSchema = z.enum(["google_meet", "zoom"]);
 
 const liveKitVideoRoomCreateSchema = z.object({
   bookingId: z.string().min(1).max(128),
-  roomName: z.string().min(1).max(128),
+  roomName: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/),
   e2eeEnabled: z.boolean().default(true),
   sipDialInEnabled: z.boolean().default(true),
   r10TranscriptionEnabled: z.boolean().default(false),
@@ -33,8 +33,8 @@ const liveKitVideoRoomUpdateSchema = z.object({
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PAUSED", "FALLBACK_ACTIVE", "ENDED", "DEGRADED_FALLBACK"]).optional(),
   r27Healthy: z.boolean().optional(),
-  r04RecordingConsent: z.boolean().optional(),
-  r10TranscriptionEnabled: z.boolean().optional(),
+  r04RecordingConsent: z.literal(false).optional(),
+  r10TranscriptionEnabled: z.literal(false).optional(),
   fallbackProvider: fallbackProviderSchema.optional(),
 });
 
@@ -133,7 +133,29 @@ function mintLiveKitRoomPlan(
 }
 
 function createLiveKitVideoRoomPrismaRouteHandlers(deps: LiveKitVideoRoomPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class RoomRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      if (
+        params.payload.r04RecordingConsent === false ||
+        params.payload.r10TranscriptionEnabled === false ||
+        params.status === "ENDED"
+      ) {
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            ...params.payload,
+            r10TranscriptionEnabled: false,
+            transcriptionActive: false,
+            joinTokenAttestation: null,
+          },
+        });
+      }
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new RoomRepository(
     "R18-F50",
     deps.prisma.alcalenLiveKitVideoRoomF50,
     deps.prisma.alcalenUsageLedger
@@ -182,7 +204,7 @@ function createLiveKitVideoRoomPrismaRouteHandlers(deps: LiveKitVideoRoomPrismaD
         sipUri: effectiveFallbackActivated ? null : plan.sipUri,
         r10TranscriptionEnabled: plan.r10TranscriptionEnabled,
         r04RecordingConsent: plan.r04RecordingConsent,
-        transcriptionActive: plan.transcriptionActive,
+        transcriptionActive: !effectiveFallbackActivated && plan.transcriptionActive,
         r27Healthy: plan.r27Healthy,
         roomMintLatencyMs: plan.roomMintLatencyMs,
         slaCompliant: plan.slaCompliant,

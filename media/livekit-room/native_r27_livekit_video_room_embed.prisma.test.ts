@@ -267,7 +267,12 @@ describe("R18-F50 Native R27 LiveKit Video Room Embed Prisma Route Handlers", ()
       new Request("https://alcalen.test/api/v2/alcalen/livekit-video-room", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "PAUSED" }),
+        body: JSON.stringify({
+          id: body1.data.id,
+          expectedVersion: 1,
+          status: "PAUSED",
+          r04RecordingConsent: false,
+        }),
       })
     );
     expect(patchOk.status).toBe(200);
