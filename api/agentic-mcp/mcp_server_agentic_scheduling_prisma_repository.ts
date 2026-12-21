@@ -11,33 +11,49 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const agenticSchedulingMcpCreateSchema = z.object({
-  agentClientId: z.string().min(2).max(128),
-  mcpToolName: z.enum([
-    "find_availability",
-    "create_booking",
-    "reschedule_booking",
-    "cancel_booking",
-    "list_event_types",
-  ]),
-  protocolVersion: z.string().min(4).max(32).default("2025-03-26"),
-  capabilityScopes: z.array(z.string().min(1)).min(1),
-  humanApprovalRequired: z.boolean().default(false),
-  dryRun: z.boolean().default(false),
-  toolLatencyMs: z.number().finite().min(0).default(85),
-  idempotencyKey: z.string().min(4).optional(),
-  toolNodes: z.array(z.string()).optional(),
-  toolEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const agenticSchedulingMcpCreateSchema = z
+  .object({
+    agentClientId: z.string().min(2).max(128),
+    mcpToolName: z.enum([
+      "find_availability",
+      "create_booking",
+      "reschedule_booking",
+      "cancel_booking",
+      "list_event_types",
+    ]),
+    protocolVersion: z.string().min(4).max(32).default("2025-03-26"),
+    capabilityScopes: z
+      .array(z.enum(["calendar:read", "bookings:write", "event_types:read"]))
+      .min(1)
+      .max(3),
+    humanApprovalRequired: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+    toolLatencyMs: z.number().finite().min(0).default(85),
+    idempotencyKey: z.string().min(4).optional(),
+    toolNodes: z.array(z.string()).optional(),
+    toolEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const required = {
+      find_availability: "calendar:read",
+      create_booking: "bookings:write",
+      reschedule_booking: "bookings:write",
+      cancel_booking: "bookings:write",
+      list_event_types: "event_types:read",
+    }[v.mcpToolName];
+    return (
+      v.capabilityScopes.some((s) => s === required) &&
+      new Set(v.capabilityScopes).size === v.capabilityScopes.length
+    );
+  }, "Mismatched scheduling scopes");
 const agenticSchedulingMcpUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "APPROVED", "EXECUTED", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  humanApprovalRequired: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  humanApprovalRequired: z.literal(true).optional(),
 });
 
-type AgenticMcpExecutionMode = "DRY_RUN" | "AWAITING_APPROVAL" | "AUTONOMOUS_EXECUTED";
+type AgenticMcpExecutionMode = "DRY_RUN" | "AWAITING_APPROVAL";
 type AgenticSchedulingMcpCreateInput = z.infer<typeof agenticSchedulingMcpCreateSchema>;
 type AgenticSchedulingMcpUpdateInput = z.infer<typeof agenticSchedulingMcpUpdateSchema>;
 
@@ -65,13 +81,7 @@ function evaluateAgenticMcpInvocation(
   input: AgenticSchedulingMcpCreateInput,
   signingSecret: string
 ): AgenticSchedulingMcpEvaluation {
-  let executionMode: AgenticMcpExecutionMode = "AUTONOMOUS_EXECUTED";
-  if (input.dryRun) {
-    executionMode = "DRY_RUN";
-  } else if (input.humanApprovalRequired) {
-    executionMode = "AWAITING_APPROVAL";
-  }
-
+  const executionMode: AgenticMcpExecutionMode = input.dryRun ? "DRY_RUN" : "AWAITING_APPROVAL";
   const slaCompliant = input.toolLatencyMs <= 300;
   const sortedScopes = [...input.capabilityScopes].sort().join(",");
   const canonical = `${tenantId}|${input.agentClientId}|${input.mcpToolName}|${input.protocolVersion}|${sortedScopes}|${executionMode}|${input.toolLatencyMs}`;
@@ -100,7 +110,7 @@ function buildAgenticMcpPayload(
     mcpToolName: input.mcpToolName,
     protocolVersion: input.protocolVersion,
     capabilityScopes: input.capabilityScopes,
-    humanApprovalRequired: input.humanApprovalRequired,
+    humanApprovalRequired: !input.dryRun,
     dryRun: input.dryRun,
     toolLatencyMs: input.toolLatencyMs,
     executionMode: evaluation.executionMode,

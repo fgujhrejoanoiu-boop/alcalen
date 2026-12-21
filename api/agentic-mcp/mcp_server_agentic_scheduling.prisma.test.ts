@@ -159,7 +159,7 @@ describe("R18-F69 MCP Server for Agentic Scheduling Prisma Route", () => {
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { data: AlcalenStateRow };
     const payload = JSON.parse(created.data.payloadJson) as Record<string, unknown>;
-    expect(payload.executionMode).toBe("AUTONOMOUS_EXECUTED");
+    expect(payload.executionMode).toBe("AWAITING_APPROVAL");
     expect(payload.slaCompliant).toBe(true);
     expect(typeof payload.invocationDigest).toBe("string");
     const expectedSig = createHmac("sha256", SIGNING_SECRET)
@@ -192,7 +192,7 @@ describe("R18-F69 MCP Server for Agentic Scheduling Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/agentic-scheduling-mcp", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "EXECUTED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "REVOKED" }),
       })
     );
     expect(patchRes.status).toBe(200);
