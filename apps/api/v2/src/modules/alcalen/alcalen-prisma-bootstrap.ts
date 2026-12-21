@@ -1,58 +1,24 @@
-import { createRequire } from "node:module";
+import { type PrismaClient, prisma } from "@calcom/prisma";
+import { runtimeEnv } from "./alcalen-env";
 
-let globalRegisteredPrisma: unknown | null = null;
-let cachedDefaultPrisma: unknown | null = null;
+let registered: PrismaClient | undefined;
 
-function registerGlobalAlcalenPrismaClient(prisma: unknown): void {
-  globalRegisteredPrisma = prisma;
+function registerGlobalAlcalenPrismaClient(client: PrismaClient): void {
+  registered = client;
 }
 
 function resetGlobalAlcalenPrismaClientForTests(): void {
-  globalRegisteredPrisma = null;
-  cachedDefaultPrisma = null;
+  registered = undefined;
 }
 
 function hasDatabaseUrlConfigured(): boolean {
-  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
-  const url = proc?.env?.DATABASE_URL ?? proc?.env?.DATABASE_DIRECT_URL;
-  return typeof url === "string" && url.trim().length > 0;
+  return Boolean(runtimeEnv.DATABASE_URL?.trim());
 }
 
-function loadCalcomPrismaSingleton(): unknown | null {
-  if (cachedDefaultPrisma) {
-    return cachedDefaultPrisma;
-  }
-  if (!hasDatabaseUrlConfigured()) {
-    return null;
-  }
-  try {
-    const req = createRequire(import.meta.url);
-    const mod = req("../../../../../../packages/prisma/index") as {
-      default?: unknown;
-      prisma?: unknown;
-    };
-    const candidate = mod.prisma ?? mod.default ?? null;
-    if (candidate) {
-      cachedDefaultPrisma = candidate;
-      return candidate;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function resolveDefaultAlcalenPrismaClient<T>(batchLabel: string): T {
-  if (globalRegisteredPrisma) {
-    return globalRegisteredPrisma as T;
-  }
-  const autoClient = loadCalcomPrismaSingleton();
-  if (autoClient) {
-    return autoClient as T;
-  }
-  throw new Error(
-    `Alcalen ${batchLabel} PrismaClient is not registered and DATABASE_URL/@calcom/prisma auto-bootstrap is unavailable. Set DATABASE_URL in production or call registerGlobalAlcalenPrismaClient(prisma) / registerAlcalen${batchLabel.replace(/\s+/g, "")}PrismaClient(prisma).`
-  );
+function resolveDefaultAlcalenPrismaClient(): PrismaClient {
+  if (registered) return registered;
+  if (!hasDatabaseUrlConfigured()) throw new Error("Alcalen requires DATABASE_URL");
+  return prisma;
 }
 
 export {

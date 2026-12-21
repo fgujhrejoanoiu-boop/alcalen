@@ -7,12 +7,13 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const r38AiRouterCreateSchema = z.object({
-  promptText: z.string().min(2).max(4000),
+  promptText: z.string().trim().min(2).max(4000),
   maxCostUsdMicros: z.number().int().min(10).max(5_000_000).default(10_000),
   maxLatencyMs: z.number().int().min(50).max(30_000).default(1500),
   minQualityScore: z.number().min(0).max(1).default(0.8),
@@ -85,8 +86,8 @@ function redactPromptDlp(rawPrompt: string): { sanitized: string; piiFindings: n
       return token;
     });
 
-  let sanitized = countAndReplace(rawPrompt, /\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]");
-  sanitized = sanitized.replace(/\b(?:\d[ -]*?){13,16}\b/g, (match) => {
+  let sanitized = countAndReplace(rawPrompt.normalize("NFKC"), /\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]");
+  sanitized = sanitized.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (match) => {
     if (!passesLuhnCheck(match)) {
       return match;
     }
@@ -106,7 +107,7 @@ function redactPromptDlp(rawPrompt: string): { sanitized: string; piiFindings: n
 
 function selectParetoModel(input: R38AiRouterCreateInput, degraded: boolean): string {
   if (degraded) {
-    return MODEL_CATALOG[0].id;
+    throw new AlcalenDomainInvariantError(503, "AI_ROUTER_UNAVAILABLE", "AI routing unavailable");
   }
   for (const candidate of MODEL_CATALOG) {
     if (
@@ -117,7 +118,11 @@ function selectParetoModel(input: R38AiRouterCreateInput, degraded: boolean): st
       return candidate.id;
     }
   }
-  return MODEL_CATALOG[0].id;
+  throw new AlcalenDomainInvariantError(
+    422,
+    "MODEL_BUDGET_UNSATISFIED",
+    "No model satisfies cost, latency and quality limits"
+  );
 }
 
 function createR38AiRouterPrismaRouteHandlers(deps: R38AiRouterPrismaDeps) {
@@ -142,15 +147,29 @@ function createR38AiRouterPrismaRouteHandlers(deps: R38AiRouterPrismaDeps) {
       input.routeNodes && input.routeEdges ? { nodes: input.routeNodes, edges: input.routeEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
       const dlp = redactPromptDlp(input.promptText);
-      const selectedModel = selectParetoModel(input, degraded);
+
       const blockedByDlp = input.dlpMode === "BLOCK_ON_PII" && dlp.piiFindings > 0;
+      if (blockedByDlp)
+        throw new AlcalenDomainInvariantError(
+          403,
+          "PROMPT_BLOCKED",
+          "Prompt failed data loss prevention checks"
+        );
+      const selectedModel = selectParetoModel(input, degraded);
       const promptHash = createHmac("sha256", deps.signingSecret)
         .update(`${actor.tenantId}:${dlp.sanitized}`, "utf8")
         .digest("hex");
       return {
         contractVersion: "contracts.ai.router.openai.v1",
-        selectedModel: blockedByDlp ? "BLOCKED_BY_DLP" : selectedModel,
-        sanitizedPrompt: dlp.sanitized,
+        selectedModel,
+        modelCatalogDigest: createHmac("sha256", deps.signingSecret)
+          .update(JSON.stringify(MODEL_CATALOG))
+          .digest("hex"),
+        routingConstraints: {
+          maxCostUsdMicros: input.maxCostUsdMicros,
+          maxLatencyMs: input.maxLatencyMs,
+          minQualityScore: input.minQualityScore,
+        },
         piiFindings: dlp.piiFindings,
         blockedByDlp,
         promptHash,
