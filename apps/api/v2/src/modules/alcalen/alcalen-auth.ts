@@ -242,7 +242,7 @@ function verifyApiKey(
   nowMs: () => number
 ): { ok: true; actor: AuthenticatedActor } | AuthFailure {
   let matched: Omit<AuthenticatedActor, "tokenType" | "issuedAt" | "expiresAt"> | undefined;
-  for (const [registeredKey, identity] of apiKeys.entries()) {
+  for (const [registeredKey, identity] of Array.from(apiKeys.entries())) {
     if (constantTimeEquals(registeredKey, presentedKey)) {
       matched = identity;
     }
