@@ -21,10 +21,33 @@ const RTL_LANGUAGE_PREFIX_REGEX = /^(?:ar|he|fa|ur)(?:-|$)/i;
 const FORBIDDEN_MESSAGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const i18nComplianceCreateSchema = z.object({
-  bundleId: z.string().min(2).default("default-bundle"),
-  locale: z.string().regex(BCP47_LOCALE_REGEX, "locale must be a valid BCP-47 tag").default("en-US"),
+  bundleId: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,127}$/)
+    .default("default-bundle"),
+  locale: z
+    .string()
+    .regex(BCP47_LOCALE_REGEX, "locale must be a valid BCP-47 tag")
+    .refine((v) => {
+      try {
+        Intl.getCanonicalLocales(v);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Unsupported locale syntax")
+    .default("en-US"),
   complianceRegime: z.enum(["GDPR", "DPDP", "CCPA", "LGPD"]).default("GDPR"),
-  icuMessages: z.record(z.string().min(1), z.string()).default({}),
+  icuMessages: z
+    .record(
+      z.string().trim().min(1).max(200),
+      z
+        .string()
+        .max(12000)
+        .refine((v) => v.trim().length > 0, "Missing translation")
+    )
+    .default({}),
   gzippedBundleKb: z.number().min(0),
   idempotencyKey: z.string().min(4).optional(),
   i18nNodes: z.array(z.string()).optional(),
