@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import type { AlcalenRole, AuthenticatedActor, GuardDecision } from "./alcalen-auth";
+import { runtimeEnv } from "./alcalen-env";
+import { initialAlcalenStatus } from "./alcalen-feature-status";
 import type {
   AlcalenStateModelDelegate,
   AlcalenStateRow,
@@ -47,7 +49,7 @@ interface LivePrismaStateRepository {
   }): Promise<
     { updated: true; record: AlcalenStateRow } | { updated: false; reason: "NOT_FOUND" | "VERSION_CONFLICT" }
   >;
-  softDelete(tenantId: string, id: string): Promise<boolean>;
+  softDelete(tenantId: string, id: string, expectedVersion?: number): Promise<boolean>;
   recordImmutableUsage(params: {
     tenantId: string;
     operation: string;
@@ -56,16 +58,13 @@ interface LivePrismaStateRepository {
   }): Promise<void>;
 }
 
-function safeParseJsonObject(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return {};
-  } catch {
-    return {};
-  }
+type ReserveCreate = (tenantId: string, key: string, checksum: string) => Promise<boolean>;
+
+function parsePayload(raw: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(raw);
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid persisted payload");
+  return value as Record<string, unknown>;
 }
 
 class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
@@ -93,9 +92,11 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
       return { record: existing, deduplicated: true };
     }
 
+    if (existing)
+      throw new AlcalenDomainInvariantError(409, "IDEMPOTENCY_CONFLICT", "Use a fresh key after deletion");
     const payloadJson = JSON.stringify(params.payload);
-    const id = existing ? existing.id : randomUUID();
-    const nextVersion = existing ? existing.version + 1 : 1;
+    const id = randomUUID();
+    const nextVersion = 1;
     const auditChecksum = computeAuditChecksum({
       featureId: this.featureId,
       tenantId: params.tenantId,
@@ -121,13 +122,7 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
         payloadJson,
         auditChecksum,
       },
-      update: {
-        status: params.status,
-        version: nextVersion,
-        payloadJson,
-        auditChecksum,
-        deletedAt: null,
-      },
+      update: {},
     });
     return { record, deduplicated: false };
   }
@@ -161,7 +156,7 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
 
     const nextVersion = existing.version + 1;
     const nextStatus = params.status ?? existing.status;
-    const existingPayload = safeParseJsonObject(existing.payloadJson);
+    const existingPayload = parsePayload(existing.payloadJson);
     const mergedPayload: Record<string, unknown> = { ...existingPayload, ...params.payload };
     const payloadJson = JSON.stringify(mergedPayload);
     const auditChecksum = computeAuditChecksum({
@@ -185,11 +180,28 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
     return updated ? { updated: true, record: updated } : { updated: false, reason: "NOT_FOUND" };
   }
 
-  async softDelete(tenantId: string, id: string): Promise<boolean> {
-    const res = await this.model.updateMany({
-      where: { id, tenantId, deletedAt: null },
-      data: { deletedAt: new Date(), status: "DELETED" },
+  async softDelete(tenantId: string, id: string, expectedVersion?: number): Promise<boolean> {
+    const existing = await this.findActiveById(tenantId, id);
+    if (!existing) return false;
+    if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+      throw new AlcalenDomainInvariantError(409, "VERSION_CONFLICT", "Optimistic locking version mismatch");
+    }
+    const version = existing.version + 1;
+    const status = "DELETED";
+    const auditChecksum = computeAuditChecksum({
+      featureId: this.featureId,
+      tenantId,
+      idempotencyKey: existing.idempotencyKey,
+      status,
+      version,
+      payloadJson: existing.payloadJson,
     });
+    const res = await this.model.updateMany({
+      where: { id, tenantId, version: existing.version, deletedAt: null },
+      data: { deletedAt: new Date(), status, version, auditChecksum },
+    });
+    if (!res.count)
+      throw new AlcalenDomainInvariantError(409, "VERSION_CONFLICT", "Record changed during deletion");
     return res.count > 0;
   }
 
@@ -263,7 +275,7 @@ function headersToRecord(headers: Headers): Record<string, string | undefined> {
 
 function resolveCorrelationId(headers: Record<string, string | undefined>): string {
   const incoming = headers["x-correlation-id"];
-  if (incoming && incoming.trim().length > 0) {
+  if (incoming && /^[a-zA-Z0-9_.:-]{1,128}$/.test(incoming)) {
     return incoming.trim();
   }
   return randomUUID();
@@ -308,6 +320,85 @@ function ses2ErrorResponse(params: {
   );
 }
 
+function unavailable(request: Request): Response {
+  return ses2ErrorResponse({
+    status: 503,
+    code: "OWN18_PROVIDER_UNAVAILABLE",
+    message: "Persistence layer unavailable",
+    retryable: true,
+    degradedFallbackUsed: false,
+    correlationId: resolveCorrelationId(headersToRecord(request.headers)),
+  });
+}
+
+async function readBody(request: Request): Promise<unknown> {
+  const limit = 1024 * 1024;
+  const reader = request.body?.getReader();
+  if (!reader) throw new Error("Missing request body");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    size += chunk.value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      throw new Error("Request body too large");
+    }
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+  return JSON.parse(text + decoder.decode());
+}
+
+function reject(status: number, code: string, message: string, correlationId: string) {
+  return ses2ErrorResponse({
+    status,
+    code,
+    message,
+    correlationId,
+    retryable: false,
+    degradedFallbackUsed: false,
+  });
+}
+
+async function parseTenantBody(request: Request, tenantId: string, correlationId: string) {
+  let rawBody: unknown;
+  try {
+    rawBody = await readBody(request);
+  } catch {
+    return ses2ErrorResponse({
+      status: 400,
+      code: "INVALID_JSON",
+      message: "Request body must be valid JSON",
+      retryable: false,
+      degradedFallbackUsed: false,
+      correlationId,
+    });
+  }
+
+  if (rawBody && typeof rawBody === "object" && "tenantId" in rawBody && rawBody.tenantId !== tenantId) {
+    return reject(403, "TENANT_MISMATCH", "Requested tenant differs from principal", correlationId);
+  }
+  return rawBody;
+}
+
+function rateLimit(limiter: TenantTokenBucketLimiter, tenantId: string, correlationId: string) {
+  const rate = limiter.consume(tenantId);
+  if (!rate.allowed) {
+    return ses2ErrorResponse({
+      status: 429,
+      code: "RATE_LIMITED",
+      message: "Per-tenant rate limit exceeded",
+      retryable: true,
+      degradedFallbackUsed: false,
+      correlationId,
+      extraHeaders: { "Retry-After": String(rate.retryAfterSeconds) },
+    });
+  }
+  return null;
+}
+
 async function handleAlcalenGet<
   TCreate extends Record<string, unknown>,
   TUpdate extends Record<string, unknown>,
@@ -326,20 +417,10 @@ async function handleAlcalenGet<
     requestedTenantId: url.searchParams.get("tenantId") ?? undefined,
     requiredRoles: ["admin", "operator", "member", "auditor", "service"],
   });
-  if (!auth.ok) return jsonResponse(auth.body, auth.status, correlationId);
+  if (!auth.ok) return reject(auth.status, auth.body.error.code, auth.body.error.message, correlationId);
 
-  const rate = limiter.consume(auth.actor.tenantId);
-  if (!rate.allowed) {
-    return ses2ErrorResponse({
-      status: 429,
-      code: "RATE_LIMITED",
-      message: "Per-tenant rate limit exceeded",
-      retryable: true,
-      degradedFallbackUsed: false,
-      correlationId,
-      extraHeaders: { "Retry-After": String(rate.retryAfterSeconds) },
-    });
-  }
+  const limited = rateLimit(limiter, auth.actor.tenantId, correlationId);
+  if (limited) return limited;
 
   const streamRequested =
     url.searchParams.get("stream") === "sse" || (headers.accept ?? "").includes("text/event-stream");
@@ -399,8 +480,10 @@ async function handleAlcalenGet<
     }
     return jsonResponse({ data: records, degraded, latencyMs }, 200, correlationId);
   } catch (error) {
+    if (error instanceof AlcalenDomainInvariantError)
+      return reject(error.status, error.code, error.message, correlationId);
     circuit.recordFailure(auth.actor.tenantId);
-    const message = error instanceof Error ? error.message : "Persistence layer unavailable";
+    const message = "Persistence layer unavailable";
     return ses2ErrorResponse({
       status: 503,
       code: "OWN18_PROVIDER_UNAVAILABLE",
@@ -412,62 +495,7 @@ async function handleAlcalenGet<
   }
 }
 
-async function handleAlcalenPost<
-  TCreate extends Record<string, unknown>,
-  TUpdate extends Record<string, unknown>,
->(
-  request: Request,
-  config: AlcalenRouteRuntimeConfig<TCreate, TUpdate>,
-  circuit: TenantCircuitBreaker,
-  limiter: TenantTokenBucketLimiter
-): Promise<Response> {
-  const startMs = performance.now();
-  const headers = headersToRecord(request.headers);
-  const correlationId = resolveCorrelationId(headers);
-  const auth = await config.resolveAuth({ headers, requiredRoles: ["admin", "operator", "service"] });
-  if (!auth.ok) return jsonResponse(auth.body, auth.status, correlationId);
-
-  const rate = limiter.consume(auth.actor.tenantId);
-  if (!rate.allowed) {
-    return ses2ErrorResponse({
-      status: 429,
-      code: "RATE_LIMITED",
-      message: "Per-tenant rate limit exceeded",
-      retryable: true,
-      degradedFallbackUsed: false,
-      correlationId,
-      extraHeaders: { "Retry-After": String(rate.retryAfterSeconds) },
-    });
-  }
-
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return ses2ErrorResponse({
-      status: 400,
-      code: "INVALID_JSON",
-      message: "Request body must be valid JSON",
-      retryable: false,
-      degradedFallbackUsed: false,
-      correlationId,
-    });
-  }
-
-  const parsed = config.createSchema.safeParse(rawBody);
-  if (!parsed.success) {
-    return ses2ErrorResponse({
-      status: 400,
-      code: "VALIDATION_ERROR",
-      message: "Payload failed Zod schema validation",
-      retryable: false,
-      degradedFallbackUsed: false,
-      correlationId,
-      extra: { issues: parsed.error.issues },
-    });
-  }
-
-  const dag = config.extractDag ? config.extractDag(parsed.data) : null;
+function checkDag(dag: { nodes: string[]; edges: DagEdge[] } | null | undefined, correlationId: string) {
   if (dag) {
     const dagCheck = validateAcyclicDag(dag.nodes, dag.edges);
     if (!dagCheck.valid) {
@@ -482,6 +510,50 @@ async function handleAlcalenPost<
       });
     }
   }
+
+  return null;
+}
+
+async function handleAlcalenPost<
+  TCreate extends Record<string, unknown>,
+  TUpdate extends Record<string, unknown>,
+>(
+  request: Request,
+  config: AlcalenRouteRuntimeConfig<TCreate, TUpdate>,
+  circuit: TenantCircuitBreaker,
+  limiter: TenantTokenBucketLimiter,
+  reserve?: ReserveCreate
+): Promise<Response> {
+  const startMs = performance.now();
+  const headers = headersToRecord(request.headers);
+  const correlationId = resolveCorrelationId(headers);
+  const auth = await config.resolveAuth({
+    headers,
+    requestedTenantId: new URL(request.url).searchParams.get("tenantId") ?? undefined,
+    requiredRoles: ["admin", "operator", "service"],
+  });
+  if (!auth.ok) return reject(auth.status, auth.body.error.code, auth.body.error.message, correlationId);
+
+  const limited = rateLimit(limiter, auth.actor.tenantId, correlationId);
+  if (limited) return limited;
+
+  const rawBody = await parseTenantBody(request, auth.actor.tenantId, correlationId);
+  if (rawBody instanceof Response) return rawBody;
+  const parsed = config.createSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return ses2ErrorResponse({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "Payload failed Zod schema validation",
+      retryable: false,
+      degradedFallbackUsed: false,
+      correlationId,
+      extra: { issues: parsed.error.issues },
+    });
+  }
+
+  const invalidDag = checkDag(config.extractDag?.(parsed.data), correlationId);
+  if (invalidDag) return invalidDag;
 
   const idempotencyKey =
     headers["idempotency-key"] ??
@@ -508,10 +580,26 @@ async function handleAlcalenPost<
   }
 
   try {
+    if (
+      !/^[!-~]{1,200}$/.test(idempotencyKey) ||
+      (headers["idempotency-key"] &&
+        parsed.data.idempotencyKey !== undefined &&
+        parsed.data.idempotencyKey !== idempotencyKey)
+    ) {
+      return reject(
+        400,
+        "INVALID_IDEMPOTENCY_KEY",
+        "Supply a single nonempty idempotency key up to 200 characters",
+        correlationId
+      );
+    }
+    if (reserve && !(await reserve(auth.actor.tenantId, idempotencyKey, computeAuditChecksum(parsed.data)))) {
+      return reject(409, "IDEMPOTENCY_CONFLICT", "Key already used for a different request", correlationId);
+    }
     const { record, deduplicated } = await config.repository.createOrDeduplicate({
       tenantId: auth.actor.tenantId,
       idempotencyKey,
-      status: degraded ? "DEGRADED_FALLBACK" : "ACTIVE",
+      status: initialAlcalenStatus(config.featureId, degraded),
       payload: domainPayload,
     });
 
@@ -541,8 +629,10 @@ async function handleAlcalenPost<
       correlationId
     );
   } catch (error) {
+    if (error instanceof AlcalenDomainInvariantError)
+      return reject(error.status, error.code, error.message, correlationId);
     circuit.recordFailure(auth.actor.tenantId);
-    const message = error instanceof Error ? error.message : "Persistence layer unavailable";
+    const message = "Persistence layer unavailable";
     return ses2ErrorResponse({
       status: 503,
       code: "OWN18_PROVIDER_UNAVAILABLE",
@@ -568,37 +658,16 @@ async function handleAlcalenPatch<
   const correlationId = resolveCorrelationId(headers);
   const auth = await config.resolveAuth({
     headers,
+    requestedTenantId: new URL(request.url).searchParams.get("tenantId") ?? undefined,
     requiredRoles: ["admin", "operator", "service"],
   });
-  if (!auth.ok) return jsonResponse(auth.body, auth.status, correlationId);
+  if (!auth.ok) return reject(auth.status, auth.body.error.code, auth.body.error.message, correlationId);
 
-  const rate = limiter.consume(auth.actor.tenantId);
-  if (!rate.allowed) {
-    return ses2ErrorResponse({
-      status: 429,
-      code: "RATE_LIMITED",
-      message: "Per-tenant rate limit exceeded",
-      retryable: true,
-      degradedFallbackUsed: false,
-      correlationId,
-      extraHeaders: { "Retry-After": String(rate.retryAfterSeconds) },
-    });
-  }
+  const limited = rateLimit(limiter, auth.actor.tenantId, correlationId);
+  if (limited) return limited;
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return ses2ErrorResponse({
-      status: 400,
-      code: "INVALID_JSON",
-      message: "Request body must be valid JSON",
-      retryable: false,
-      degradedFallbackUsed: false,
-      correlationId,
-    });
-  }
-
+  const rawBody = await parseTenantBody(request, auth.actor.tenantId, correlationId);
+  if (rawBody instanceof Response) return rawBody;
   const parsed = config.updateSchema.safeParse(rawBody);
   if (!parsed.success) {
     return ses2ErrorResponse({
@@ -628,12 +697,13 @@ async function handleAlcalenPatch<
 
   const degraded = circuit.isOpen(auth.actor.tenantId);
   try {
+    const { id: _id, expectedVersion: _version, status: _status, ...patch } = parsed.data;
     const result = await config.repository.updateWithOptimisticLock({
       tenantId: auth.actor.tenantId,
       id,
       expectedVersion,
       status,
-      payload: parsed.data,
+      payload: patch,
     });
     if (!result.updated) {
       return result.reason === "VERSION_CONFLICT"
@@ -672,8 +742,10 @@ async function handleAlcalenPatch<
     });
     return jsonResponse({ data: result.record, degraded, latencyMs, event }, 200, correlationId);
   } catch (error) {
+    if (error instanceof AlcalenDomainInvariantError)
+      return reject(error.status, error.code, error.message, correlationId);
     circuit.recordFailure(auth.actor.tenantId);
-    const message = error instanceof Error ? error.message : "Persistence layer unavailable";
+    const message = "Persistence layer unavailable";
     return ses2ErrorResponse({
       status: 503,
       code: "OWN18_PROVIDER_UNAVAILABLE",
@@ -699,22 +771,13 @@ async function handleAlcalenDelete<
   const correlationId = resolveCorrelationId(headers);
   const auth = await config.resolveAuth({
     headers,
+    requestedTenantId: new URL(request.url).searchParams.get("tenantId") ?? undefined,
     requiredRoles: ["admin", "operator"],
   });
-  if (!auth.ok) return jsonResponse(auth.body, auth.status, correlationId);
+  if (!auth.ok) return reject(auth.status, auth.body.error.code, auth.body.error.message, correlationId);
 
-  const rate = limiter.consume(auth.actor.tenantId);
-  if (!rate.allowed) {
-    return ses2ErrorResponse({
-      status: 429,
-      code: "RATE_LIMITED",
-      message: "Per-tenant rate limit exceeded",
-      retryable: true,
-      degradedFallbackUsed: false,
-      correlationId,
-      extraHeaders: { "Retry-After": String(rate.retryAfterSeconds) },
-    });
-  }
+  const limited = rateLimit(limiter, auth.actor.tenantId, correlationId);
+  if (limited) return limited;
 
   const id = new URL(request.url).searchParams.get("id");
   if (!id) {
@@ -730,7 +793,12 @@ async function handleAlcalenDelete<
 
   const degraded = circuit.isOpen(auth.actor.tenantId);
   try {
-    const deleted = await config.repository.softDelete(auth.actor.tenantId, id);
+    const rawVersion = new URL(request.url).searchParams.get("expectedVersion");
+    const version = rawVersion === null ? undefined : Number(rawVersion);
+    if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+      return reject(400, "VALIDATION_ERROR", "Invalid expectedVersion", correlationId);
+    }
+    const deleted = await config.repository.softDelete(auth.actor.tenantId, id, version);
     if (!deleted) {
       return ses2ErrorResponse({
         status: 404,
@@ -759,8 +827,10 @@ async function handleAlcalenDelete<
     });
     return jsonResponse({ deleted: true, id, degraded, latencyMs, event }, 200, correlationId);
   } catch (error) {
+    if (error instanceof AlcalenDomainInvariantError)
+      return reject(error.status, error.code, error.message, correlationId);
     circuit.recordFailure(auth.actor.tenantId);
-    const message = error instanceof Error ? error.message : "Persistence layer unavailable";
+    const message = "Persistence layer unavailable";
     return ses2ErrorResponse({
       status: 503,
       code: "OWN18_PROVIDER_UNAVAILABLE",
@@ -778,11 +848,26 @@ function createAlcalenFeatureRouteHandlers<
 >(config: AlcalenRouteRuntimeConfig<TCreate, TUpdate>) {
   const circuit = config.circuitBreaker ?? new TenantCircuitBreaker();
   const limiter = config.rateLimiter ?? new TenantTokenBucketLimiter();
+  async function execute(req: Request, run: () => Promise<Response>, write: boolean) {
+    const headers = headersToRecord(req.headers);
+    const correlationId = resolveCorrelationId(headers);
+    try {
+      if (write && headers.cookie && !headers.authorization && !headers["x-api-key"]) {
+        const origin = new URL(runtimeEnv.NEXTAUTH_URL || req.url).origin;
+        if (headers.origin !== origin)
+          return reject(403, "INVALID_ORIGIN", "Same-origin session request required", correlationId);
+      }
+      return await run();
+    } catch {
+      return unavailable(req);
+    }
+  }
   return {
-    GET: (req: Request): Promise<Response> => handleAlcalenGet(req, config, circuit, limiter),
-    POST: (req: Request): Promise<Response> => handleAlcalenPost(req, config, circuit, limiter),
-    PATCH: (req: Request): Promise<Response> => handleAlcalenPatch(req, config, circuit, limiter),
-    DELETE: (req: Request): Promise<Response> => handleAlcalenDelete(req, config, circuit, limiter),
+    GET: (req: Request) => execute(req, () => handleAlcalenGet(req, config, circuit, limiter), false),
+    POST: (req: Request, reserve?: ReserveCreate) =>
+      execute(req, () => handleAlcalenPost(req, config, circuit, limiter, reserve), true),
+    PATCH: (req: Request) => execute(req, () => handleAlcalenPatch(req, config, circuit, limiter), true),
+    DELETE: (req: Request) => execute(req, () => handleAlcalenDelete(req, config, circuit, limiter), true),
     circuit,
     limiter,
   };
@@ -790,3 +875,6 @@ function createAlcalenFeatureRouteHandlers<
 
 export { AlcalenDomainInvariantError, PrismaAlcalenStateRepository, createAlcalenFeatureRouteHandlers };
 export type { AlcalenRouteRuntimeConfig, LivePrismaStateRepository };
+
+export { unavailable };
+export type { ReserveCreate };

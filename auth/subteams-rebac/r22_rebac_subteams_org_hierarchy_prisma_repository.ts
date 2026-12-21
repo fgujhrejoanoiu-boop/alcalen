@@ -11,28 +11,37 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const rebacSubteamHierarchyCreateSchema = z.object({
-  orgId: z.string().min(2).max(128),
-  parentTeamId: z.string().min(2).max(128),
-  subteamId: z.string().min(2).max(128),
-  subteamSlug: z.string().min(2).max(96),
-  inheritedRoles: z
-    .array(z.enum(["owner", "admin", "operator", "member", "auditor"]))
-    .min(1)
-    .max(5),
-  delegatedAdminUserIds: z.array(z.string().min(2)).max(50).default([]),
-  strictIsolation: z.boolean().default(true),
-  zedToken: z.string().min(6).max(256),
-  idempotencyKey: z.string().min(4).optional(),
-  orgNodes: z.array(z.string()).optional(),
-  orgEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const rebacSubteamHierarchyCreateSchema = z
+  .object({
+    orgId: z.string().min(2).max(128),
+    parentTeamId: z.string().trim().min(2).max(128),
+    subteamId: z.string().trim().min(2).max(128),
+    subteamSlug: z
+      .string()
+      .min(2)
+      .max(96)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    inheritedRoles: z
+      .array(z.enum(["owner", "admin", "operator", "member", "auditor"]))
+      .min(1)
+      .max(5),
+    delegatedAdminUserIds: z
+      .array(z.string().trim().min(2).max(128))
+      .max(50)
+      .refine((v) => v.length === new Set(v).size, "Duplicate delegate")
+      .default([]),
+    strictIsolation: z.literal(true).default(true),
+    zedToken: z.string().min(6).max(256),
+    idempotencyKey: z.string().min(4).optional(),
+    orgNodes: z.array(z.string()).optional(),
+    orgEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => v.parentTeamId !== v.subteamId, "Subteam cannot be its own parent");
 const rebacSubteamHierarchyUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "FROZEN", "ARCHIVED", "DEGRADED_FALLBACK"]).optional(),
-  strictIsolation: z.boolean().optional(),
+  strictIsolation: z.literal(true).optional(),
 });
 
 type RebacSubteamHierarchyCreateInput = z.infer<typeof rebacSubteamHierarchyCreateSchema>;
