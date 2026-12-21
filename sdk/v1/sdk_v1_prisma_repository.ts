@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch4PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -15,14 +15,42 @@ const GATEWAY_OVERHEAD_SLA_MS = 15;
 
 const sdkLanguageSchema = z.enum(["typescript", "python", "go", "java"]);
 
+const embed = z
+  .object({
+    origin: z
+      .string()
+      .max(2048)
+      .url()
+      .refine((raw) => {
+        try {
+          const origin = new URL(raw);
+          return origin.protocol === "https:" && !origin.hostname.includes("*") && raw === origin.origin;
+        } catch {
+          return false;
+        }
+      }, "Use an exact HTTPS origin"),
+    gzippedBytes: z.number().int().positive(),
+    clsScore: z.number().min(0),
+  })
+  .strict();
+const scopes = z
+  .array(
+    z
+      .string()
+      .regex(/^[a-z0-9_.-]+:[a-z0-9_.-]+$/)
+      .max(128)
+  )
+  .min(1)
+  .max(128);
 const sdkV1CreateSchema = z.object({
   sdkLanguage: sdkLanguageSchema,
+  embed: embed.optional(),
   apiVersion: z.literal("1.0.0").default("1.0.0"),
   protocol: z.enum(["openapi", "grpc", "dual"]).default("dual"),
   schemaSpecId: z.string().min(2),
   schemaRevision: z.string().min(2).default("v1.0.0-frozen"),
   breakingChangesCount: z.number().int().min(0).default(0),
-  apiKeyScopes: z.array(z.string().min(2)).min(1),
+  apiKeyScopes: scopes,
   gatewayOverheadMs: z.number().min(0).default(8),
   idempotencyKey: z.string().min(4).optional(),
   codegenNodes: z.array(z.string()).optional(),
@@ -34,7 +62,7 @@ const sdkV1UpdateSchema = z.object({
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "FROZEN_COMPATIBLE", "BREAKING_REJECTED", "DEPRECATED", "REVOKED"]).optional(),
   breakingChangesCount: z.number().int().min(0).optional(),
-  apiKeyScopes: z.array(z.string().min(2)).min(1).optional(),
+  apiKeyScopes: scopes.optional(),
   gatewayOverheadMs: z.number().min(0).optional(),
 });
 
@@ -100,6 +128,7 @@ function buildSdkCodegenManifest(
   const target = SDK_PACKAGE_TARGETS[input.sdkLanguage];
   const canonicalManifest = JSON.stringify({
     tenantId,
+    embed: input.embed,
     contractVersion: "internal.core.v1",
     apiVersion: input.apiVersion,
     protocol: input.protocol,
@@ -109,9 +138,7 @@ function buildSdkCodegenManifest(
     breakingChangesCount: input.breakingChangesCount,
     apiKeyScopes: normalizedScopes,
   });
-  const schemaManifestDigest = createHash("sha256")
-    .update(`${canonicalManifest}:${signingSecret}`)
-    .digest("hex");
+  const schemaManifestDigest = createHmac("sha256", signingSecret).update(canonicalManifest).digest("hex");
 
   return {
     contractVersion: "internal.core.v1",
@@ -128,6 +155,9 @@ function buildSdkCodegenManifest(
     gatewaySlaThresholdMs: GATEWAY_OVERHEAD_SLA_MS,
     gatewaySlaCompliant,
     schemaManifestDigest,
+    digestVersion: 2,
+    embed: input.embed,
+    embedBudgetMet: input.embed ? input.embed.gzippedBytes < 25600 && input.embed.clsScore === 0 : undefined,
     degradedFallback: degraded,
   };
 }
