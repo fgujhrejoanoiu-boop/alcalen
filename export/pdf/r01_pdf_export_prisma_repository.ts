@@ -56,13 +56,10 @@ const r01PdfExportCreateSchema = z.object({
 const r01PdfExportUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["QUEUED", "RENDERING", "COMPLETED", "ARCHIVED", "FAILED"]).optional(),
-  brandHexColor: z
-    .string()
-    .regex(BRAND_HEX_COLOR_REGEX, "brandHexColor must be a 6-digit hex color")
-    .optional(),
-  renderLatencyMs: z.number().min(0).optional(),
-  includeWatermark: z.boolean().optional(),
+  status: z.enum(["QUEUED", "ARCHIVED", "FAILED"]).optional(),
+  brandHexColor: z.never().optional(),
+  includeWatermark: z.never().optional(),
+  renderLatencyMs: z.never().optional(),
 });
 
 type PdfTemplateNode = z.infer<typeof pdfTemplateNodeSchema>;
@@ -159,7 +156,23 @@ function buildPdfExportArtifact(
 }
 
 function createR01PdfExportPrismaRouteHandlers(deps: R01PdfExportPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "ARCHIVED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "ARCHIVED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { canonicalHtml: null, contentAddressableUri: null, pdfContentDigest: null },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F24",
     deps.prisma.alcalenDocumentExportJobF24,
     deps.prisma.alcalenUsageLedger

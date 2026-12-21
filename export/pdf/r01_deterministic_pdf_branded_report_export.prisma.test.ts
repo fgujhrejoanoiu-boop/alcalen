@@ -284,7 +284,7 @@ describe("R18-F24 R01 Deterministic PDF & Branded Report Export Prisma Route Sui
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "COMPLETED",
+          status: "ARCHIVED",
         }),
       })
     );

@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/pdf-export/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/r01-deterministic-pdf-branded-report-export/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F24",
   ["pdf-export", primary],
   ["r01-deterministic-pdf-branded-report-export", alias],
@@ -39,5 +40,21 @@ verifyFeatureRoutes(
         400,
       ],
     ],
+  },
+  {
+    "prevents reactivation after ARCHIVED": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "COMPLETED" }, 400);
+      await patch(row, { brandHexColor: "#000000" }, 400);
+      await patch(row, { includeWatermark: false }, 400);
+      const closed = await patch(row, { status: "ARCHIVED" });
+      expect(closed.status).toBe("ARCHIVED");
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        canonicalHtml: null,
+        contentAddressableUri: null,
+        pdfContentDigest: null,
+      });
+      await patch(closed, { status: "QUEUED" }, 409);
+    },
   }
 );
