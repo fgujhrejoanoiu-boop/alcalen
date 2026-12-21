@@ -1,9 +1,9 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/hipaa-baa-zero-pii-calendar-masking/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/hipaa-zero-pii-masking/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F55",
   ["hipaa-baa-zero-pii-calendar-masking", primary],
   ["hipaa-zero-pii-masking", alias],
@@ -38,5 +38,44 @@ verifyFeatureRoutes(
       [{ metadata: { notes: "private" } }, 400],
     ],
     excluded: ["John Smith", "Confidential biopsy discussion"],
+  },
+  {
+    "losing the grant hides the stored mask across both routes and blocks mutations": async ({
+      create,
+      send,
+    }) => {
+      const saved = await create();
+      vi.stubEnv("ALCALEN_MASKING_GRANTS", "[]");
+      const query = "?id=" + saved.id;
+      expect((await send(["hipaa-zero-pii-masking", alias], "GET", undefined, query)).status).toBe(404);
+      const list = await send(["hipaa-baa-zero-pii-calendar-masking", primary], "GET");
+      expect((await list.json()).data).toEqual([]);
+      const snapshot = await send(["hipaa-zero-pii-masking", alias], "GET", undefined, "?stream=sse");
+      expect(snapshot.status).toBe(200);
+      expect(await snapshot.text()).not.toContain(saved.id);
+      expect(
+        (
+          await send(["hipaa-zero-pii-masking", alias], "PATCH", {
+            id: saved.id,
+            expectedVersion: 1,
+            status: "ACTIVE",
+          })
+        ).status
+      ).toBe(404);
+      expect((await send(["hipaa-zero-pii-masking", alias], "DELETE", undefined, query)).status).toBe(404);
+    },
+    "refuses a forged archive lock and hides the encrypted record on revocation": async ({
+      create,
+      patch,
+      send,
+    }) => {
+      const saved = await create();
+      await patch(saved, { status: "LOCKED_WORM" }, 400);
+      const endpoint = ["hipaa-zero-pii-masking", alias] as const;
+      expect(
+        (await send(endpoint, "PATCH", { id: saved.id, expectedVersion: 1, status: "REVOKED" })).status
+      ).toBe(200);
+      expect((await send(endpoint, "GET", undefined, "?id=" + saved.id)).status).toBe(404);
+    },
   }
 );

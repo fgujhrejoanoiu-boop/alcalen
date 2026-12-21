@@ -277,7 +277,7 @@ describe("R18-F55 HIPAA BAA & Zero-PII Calendar Masking", () => {
       new Request("https://alcalen.test/api/v2/alcalen/hipaa-zero-pii-masking", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 7, status: "LOCKED_WORM" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 7, status: "ACTIVE" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -286,7 +286,7 @@ describe("R18-F55 HIPAA BAA & Zero-PII Calendar Masking", () => {
       new Request("https://alcalen.test/api/v2/alcalen/hipaa-zero-pii-masking", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "LOCKED_WORM" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patched.status).toBe(200);

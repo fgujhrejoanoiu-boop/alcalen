@@ -3,11 +3,11 @@ import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch11PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
-import type {
+import {
+  deriveHkdfKey,
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
-import { deriveHkdfKey } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
@@ -51,7 +51,7 @@ const hipaaZeroPiiMaskCreateSchema = z
 const hipaaZeroPiiMaskUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "LOCKED_WORM", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
 });
 
 type HipaaZeroPiiMaskCreateInput = z.infer<typeof hipaaZeroPiiMaskCreateSchema>;
@@ -143,89 +143,146 @@ function maskClinicalCalendarPayload(
   };
 }
 
+type ClinicalScope = Pick<
+  HipaaZeroPiiMaskCreateInput,
+  "r33BaaAgreementId" | "r22RebacScopeId" | "r08VaultKeyId"
+>;
+function hasMaskingGrant(actor: { tenantId: string; actorId: string }, input: ClinicalScope) {
+  let approved = false;
+  try {
+    const grants = z
+      .array(
+        z
+          .object({
+            tenantId: z.string(),
+            actorId: z.string(),
+            baa: z.string(),
+            scope: z.string(),
+            vault: z.string(),
+            expiresAt: z.string().datetime(),
+          })
+          .strict()
+      )
+      .parse(JSON.parse(runtimeEnv.ALCALEN_MASKING_GRANTS ?? "[]"));
+    approved = grants.some(
+      (grant) =>
+        grant.actorId === actor.actorId &&
+        grant.tenantId === actor.tenantId &&
+        grant.baa === input.r33BaaAgreementId &&
+        grant.scope === input.r22RebacScopeId &&
+        grant.vault === input.r08VaultKeyId &&
+        Date.parse(grant.expiresAt) > Date.now()
+    );
+  } catch {
+    approved = false;
+  }
+  return approved;
+}
+
+class ScopedMaskRepository extends PrismaAlcalenStateRepository {
+  actorId?: string;
+  private visible(row: { status: string; tenantId: string; payloadJson: string }) {
+    if (!this.actorId || row.status === "REVOKED") return false;
+    const payload = JSON.parse(row.payloadJson);
+    return hasMaskingGrant({ tenantId: row.tenantId, actorId: this.actorId }, payload);
+  }
+  override async listActive(tenantId: string, status?: string) {
+    return (await super.listActive(tenantId, status)).filter((row) => this.visible(row));
+  }
+  override async findActiveById(tenantId: string, id: string) {
+    const row = await super.findActiveById(tenantId, id);
+    return row && this.visible(row) ? row : null;
+  }
+  override async createOrDeduplicate(
+    params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+  ) {
+    const result = await super.createOrDeduplicate(params);
+    if (!this.visible(result.record))
+      throw new AlcalenDomainInvariantError(403, "MASKING_GRANT_REQUIRED", "Clinical policy denied");
+    return result;
+  }
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    if (!(await this.findActiveById(params.tenantId, params.id)))
+      return { updated: false, reason: "NOT_FOUND" } as const;
+    return super.updateWithOptimisticLock(params);
+  }
+}
 function createHipaaZeroPiiMaskPrismaRouteHandlers(deps: HipaaZeroPiiMaskPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
-    "R18-F55",
-    deps.prisma.alcalenHipaaZeroPiiMaskF55,
-    deps.prisma.alcalenUsageLedger
-  );
+  const circuit = deps.circuitBreaker ?? new TenantCircuitBreaker();
+  const limiter = deps.rateLimiter ?? new TenantTokenBucketLimiter();
+  // Never keep the actor on a shared handler. Only throttling and circuit state span requests.
+  function requestHandlers() {
+    const repository = new ScopedMaskRepository(
+      "R18-F55",
+      deps.prisma.alcalenHipaaZeroPiiMaskF55,
+      deps.prisma.alcalenUsageLedger
+    );
 
-  return createAlcalenFeatureRouteHandlers<HipaaZeroPiiMaskCreateInput, HipaaZeroPiiMaskUpdateInput>({
-    featureId: "R18-F55",
-    eventType: "com.meridian.r18.hipaa_baa_zero_pii_calendar_masking.v1",
-    routePath: "/api/v2/alcalen/hipaa-baa-zero-pii-calendar-masking",
-    repository,
-    resolveAuth: deps.resolveAuth,
-    signingSecret: deps.signingSecret,
-    createSchema: hipaaZeroPiiMaskCreateSchema,
-    updateSchema: hipaaZeroPiiMaskUpdateSchema,
-    circuitBreaker: deps.circuitBreaker,
-    rateLimiter: deps.rateLimiter,
-    extractDag: (input) =>
-      input.complianceNodes && input.complianceEdges
-        ? { nodes: input.complianceNodes, edges: input.complianceEdges }
-        : null,
-    computeDomainPayload: (input, actor) => {
-      let approved = false;
-      try {
-        const grants = z
-          .array(
-            z
-              .object({
-                tenantId: z.string(),
-                actorId: z.string(),
-                baa: z.string(),
-                scope: z.string(),
-                vault: z.string(),
-                expiresAt: z.string().datetime(),
-              })
-              .strict()
-          )
-          .parse(JSON.parse(runtimeEnv.ALCALEN_MASKING_GRANTS ?? "[]"));
-        approved = grants.some(
-          (grant) =>
-            grant.actorId === actor.actorId &&
-            grant.tenantId === actor.tenantId &&
-            grant.baa === input.r33BaaAgreementId &&
-            grant.scope === input.r22RebacScopeId &&
-            grant.vault === input.r08VaultKeyId &&
-            Date.parse(grant.expiresAt) > Date.now()
+    return createAlcalenFeatureRouteHandlers<HipaaZeroPiiMaskCreateInput, HipaaZeroPiiMaskUpdateInput>({
+      featureId: "R18-F55",
+      eventType: "com.meridian.r18.hipaa_baa_zero_pii_calendar_masking.v1",
+      routePath: "/api/v2/alcalen/hipaa-baa-zero-pii-calendar-masking",
+      repository,
+      resolveAuth: async (args) => {
+        const decision = await deps.resolveAuth(args);
+        if (decision.ok) repository.actorId = decision.actor.actorId;
+        return decision;
+      },
+      signingSecret: deps.signingSecret,
+      createSchema: hipaaZeroPiiMaskCreateSchema,
+      updateSchema: hipaaZeroPiiMaskUpdateSchema,
+      circuitBreaker: circuit,
+      rateLimiter: limiter,
+      extractDag: (input) =>
+        input.complianceNodes && input.complianceEdges
+          ? { nodes: input.complianceNodes, edges: input.complianceEdges }
+          : null,
+      computeDomainPayload: (input, actor) => {
+        const approved = hasMaskingGrant(actor, input);
+        if (!approved)
+          throw new AlcalenDomainInvariantError(403, "MASKING_GRANT_REQUIRED", "Clinical policy denied");
+        const masked = maskClinicalCalendarPayload(
+          {
+            tenantId: actor.tenantId,
+            bookingId: input.bookingId,
+            r33BaaAgreementId: input.r33BaaAgreementId,
+            r08VaultKeyId: input.r08VaultKeyId,
+            rawClinicalTitle: input.rawClinicalTitle,
+            rawClinicalNotes: input.rawClinicalNotes,
+            staffRequestedMaskingEnabled: input.staffRequestedMaskingEnabled,
+          },
+          deps.signingSecret
         );
-      } catch {
-        approved = false;
-      }
-      if (!approved)
-        throw new AlcalenDomainInvariantError(403, "MASKING_GRANT_REQUIRED", "Clinical policy denied");
-      const masked = maskClinicalCalendarPayload(
-        {
-          tenantId: actor.tenantId,
-          bookingId: input.bookingId,
-          r33BaaAgreementId: input.r33BaaAgreementId,
-          r08VaultKeyId: input.r08VaultKeyId,
-          rawClinicalTitle: input.rawClinicalTitle,
-          rawClinicalNotes: input.rawClinicalNotes,
-          staffRequestedMaskingEnabled: input.staffRequestedMaskingEnabled,
-        },
-        deps.signingSecret
-      );
 
-      return {
-        bookingId: input.bookingId,
-        calendarProvider: input.calendarProvider,
-        r33BaaAgreementId: input.r33BaaAgreementId,
-        r22RebacScopeId: input.r22RebacScopeId,
-        r08VaultKeyId: input.r08VaultKeyId,
-        maskedExternalTitle: masked.maskedExternalTitle,
-        maskedExternalDescription: masked.maskedExternalDescription,
-        enforcedMaskOverrideApplied: masked.enforcedMaskOverrideApplied,
-        phiLeakedCount: masked.phiLeakedCount,
-        hipaaBaaActive: approved,
-        wormAuditImmutable: false,
-        r08VaultEnvelope: masked.r08VaultEnvelope,
-        wormAuditDigest: masked.wormAuditDigest,
-      };
-    },
-  });
+        return {
+          bookingId: input.bookingId,
+          calendarProvider: input.calendarProvider,
+          r33BaaAgreementId: input.r33BaaAgreementId,
+          r22RebacScopeId: input.r22RebacScopeId,
+          r08VaultKeyId: input.r08VaultKeyId,
+          maskedExternalTitle: masked.maskedExternalTitle,
+          maskedExternalDescription: masked.maskedExternalDescription,
+          enforcedMaskOverrideApplied: masked.enforcedMaskOverrideApplied,
+          phiLeakedCount: masked.phiLeakedCount,
+          hipaaBaaActive: approved,
+          wormAuditImmutable: false,
+          r08VaultEnvelope: masked.r08VaultEnvelope,
+          wormAuditDigest: masked.wormAuditDigest,
+        };
+      },
+    });
+  }
+  type Handlers = ReturnType<typeof requestHandlers>;
+  return {
+    circuit,
+    limiter,
+    GET: (...args: Parameters<Handlers["GET"]>) => requestHandlers().GET(...args),
+    POST: (...args: Parameters<Handlers["POST"]>) => requestHandlers().POST(...args),
+    PATCH: (...args: Parameters<Handlers["PATCH"]>) => requestHandlers().PATCH(...args),
+    DELETE: (...args: Parameters<Handlers["DELETE"]>) => requestHandlers().DELETE(...args),
+  };
 }
 
 export {
