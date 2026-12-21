@@ -13,8 +13,24 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const embeddableSdkCreateSchema = z.object({
-  brandSlug: z.string().min(2),
-  allowedOrigins: z.array(z.string().url()).min(1),
+  brandSlug: z
+    .string()
+    .min(2)
+    .max(80)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  allowedOrigins: z
+    .array(
+      z
+        .string()
+        .url()
+        .refine(
+          (v) => isHttpsSafeUrl(v) && new URL(v).origin === v && !v.includes("*"),
+          "Expected exact public HTTPS origin"
+        )
+    )
+    .min(1)
+    .max(50)
+    .refine((v) => new Set(v).size === v.length, "Duplicate origin"),
   webhookUrl: z.string().url().refine(isHttpsSafeUrl, {
     message: "webhookUrl must be a public HTTPS URL (no loopback, link-local, or private IP targets)",
   }),
