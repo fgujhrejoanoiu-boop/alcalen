@@ -32,7 +32,7 @@ class TenantCircuitBreaker {
     const cutoff = now - this.windowMs;
     const recent = (this.failureTimestamps.get(tenantId) ?? []).filter((ts) => ts >= cutoff);
     recent.push(now);
-    this.failureTimestamps.set(tenantId, recent);
+    this.failureTimestamps.set(tenantId, recent.slice(-this.failureThreshold));
     if (recent.length >= this.failureThreshold) {
       this.openUntil.set(tenantId, now + this.cooldownMs);
       return true;
@@ -110,6 +110,9 @@ interface DagValidationResult {
  * Rejects cyclic graphs deterministically (400 Bad Request).
  */
 function validateAcyclicDag(nodes: readonly string[], edges: readonly DagEdge[]): DagValidationResult {
+  if (nodes.length > 4096 || edges.length > 16384 || new Set(nodes).size !== nodes.length) {
+    return { valid: false, order: [], cycleNodes: [] };
+  }
   const inDegree = new Map<string, number>();
   const adjacency = new Map<string, string[]>();
 
@@ -131,15 +134,15 @@ function validateAcyclicDag(nodes: readonly string[], edges: readonly DagEdge[])
   }
 
   const queue: string[] = [];
-  for (const [node, deg] of inDegree.entries()) {
+  for (const [node, deg] of Array.from(inDegree.entries())) {
     if (deg === 0) {
       queue.push(node);
     }
   }
 
   const order: string[] = [];
-  while (queue.length > 0) {
-    const current = queue.shift();
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const current = queue[cursor];
     if (current === undefined) {
       break;
     }
@@ -243,18 +246,16 @@ const PRIVATE_OR_LOCAL_IPV4_RE = /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1
 function isHttpsSafeUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "https:") {
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
       return false;
     }
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$|\.$/g, "");
     if (
       host === "localhost" ||
       host.endsWith(".localhost") ||
       host.endsWith(".local") ||
-      host === "::1" ||
-      host.startsWith("fe80:") ||
-      host.startsWith("fc") ||
-      host.startsWith("fd") ||
+      host.includes(":") ||
+      !host.includes(".") ||
       PRIVATE_OR_LOCAL_IPV4_RE.test(host)
     ) {
       return false;

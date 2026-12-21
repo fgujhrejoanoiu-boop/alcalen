@@ -12,33 +12,41 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const invoiceLineItemSchema = z.object({
-  description: z.string().min(1).max(256),
+  description: z.string().trim().min(1).max(256),
   unitPriceCents: z.number().int().min(0).max(100_000_000),
   quantity: z.number().int().min(1).max(10_000),
 });
 
-const invoiceNinjaHandoffCreateSchema = z.object({
-  bookingId: z.string().min(1).max(128),
-  r20AccountId: z.string().min(1).max(128),
-  r26CrmContactId: z.string().min(1).max(128),
-  taxVatId: z
-    .string()
-    .trim()
-    .regex(/^[A-Z]{2}[A-Z0-9]{4,15}$/, "Invalid tax/VAT ID format"),
-  lineItems: z.array(invoiceLineItemSchema).min(1).max(200),
-  currency: z
-    .string()
-    .trim()
-    .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO-4217 code")
-    .default("USD"),
-  r20Reachable: z.boolean().default(true),
-  syncedReceiptsCount: z.number().int().min(0).optional(),
-  totalReceiptsCount: z.number().int().min(0).optional(),
-  idempotencyKey: z.string().min(4).optional(),
-  handoffNodes: z.array(z.string()).optional(),
-  handoffEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const invoiceNinjaHandoffCreateSchema = z
+  .object({
+    bookingId: z.string().min(1).max(128),
+    r20AccountId: z.string().min(1).max(128),
+    r26CrmContactId: z.string().min(1).max(128),
+    taxVatId: z
+      .string()
+      .trim()
+      .regex(/^[A-Z]{2}[A-Z0-9]{4,15}$/, "Invalid tax/VAT ID format"),
+    lineItems: z.array(invoiceLineItemSchema).min(1).max(200),
+    currency: z
+      .string()
+      .trim()
+      .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO-4217 code")
+      .default("USD"),
+    r20Reachable: z.boolean().default(true),
+    syncedReceiptsCount: z.number().int().min(0).optional(),
+    totalReceiptsCount: z.number().int().min(0).optional(),
+    idempotencyKey: z.string().min(4).optional(),
+    handoffNodes: z.array(z.string()).optional(),
+    handoffEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    if (v.totalReceiptsCount === undefined) return v.syncedReceiptsCount === undefined;
+    return (
+      Number.isSafeInteger(v.totalReceiptsCount) &&
+      v.syncedReceiptsCount !== undefined &&
+      v.syncedReceiptsCount <= v.totalReceiptsCount
+    );
+  }, "Invalid receipt reconciliation totals");
 const invoiceNinjaHandoffUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -95,7 +103,7 @@ function buildInvoiceNinjaHandoffPlan(
     : "DRAFT_SYNCED";
   const outboxRetryTtlHours = 72;
   const zeroBillingOverlapVerified = true;
-  let syncedReceiptsRatePct = outboxQueued ? 0 : 100;
+  let syncedReceiptsRatePct = outboxQueued || input.totalReceiptsCount === 0 ? 0 : 100;
   if (input.totalReceiptsCount !== undefined && input.totalReceiptsCount > 0) {
     syncedReceiptsRatePct = Number(
       (
