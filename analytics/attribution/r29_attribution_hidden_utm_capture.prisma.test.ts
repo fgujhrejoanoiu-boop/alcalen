@@ -321,6 +321,15 @@ describe("R18-F52 R29 Attribution & Hidden UTM Capture", () => {
       })
     );
     expect(patched.status).toBe(200);
+    const redacted = JSON.parse((await patched.clone().json()).data.payloadJson);
+    expect(redacted).toMatchObject({
+      capturedClickId: null,
+      r26DealId: null,
+      gdprConsentGranted: false,
+      utmTerm: null,
+      closedLoopRoasReady: false,
+    });
+    expect(redacted.bookingUrl).toBe("https://book.alcalen.example");
     expect(patched.headers.get("cache-control")).toBe("no-store");
 
     const listed = await handlers.GET(

@@ -12,14 +12,25 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const attributionUtmCaptureCreateSchema = z.object({
-  bookingUrl: z.string().url().max(2048),
+  bookingUrl: z
+    .string()
+    .url()
+    .max(2048)
+    .refine((v) => {
+      try {
+        const url = new URL(v);
+        return url.protocol === "https:" && !url.password && !url.username;
+      } catch {
+        return false;
+      }
+    }),
   r29ClickId: z.string().min(1).max(256),
   utmSource: z.string().min(1).max(128),
   utmMedium: z.string().min(1).max(128),
   utmCampaign: z.string().min(1).max(256),
   utmTerm: z.string().max(256).optional(),
   utmContent: z.string().max(256).optional(),
-  gdprConsentGranted: z.boolean().default(true),
+  gdprConsentGranted: z.boolean().default(false),
   itpCookieStripped: z.boolean().default(false),
   r26DealId: z.string().min(1).max(128).default("r26-deal-pending"),
   r07RoasMetricKey: z.string().min(1).max(128).default("r07.attribution.roas_closed_loop"),
@@ -32,7 +43,7 @@ const attributionUtmCaptureUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "GDPR_REDACTED", "FIRST_PARTY_QUERY_PASS", "ARCHIVED"]).optional(),
-  gdprConsentGranted: z.boolean().optional(),
+  gdprConsentGranted: z.literal(false).optional(),
   itpCookieStripped: z.boolean().optional(),
   r26DealId: z.string().min(1).max(128).optional(),
   r07RoasMetricKey: z.string().min(1).max(128).optional(),
@@ -106,24 +117,7 @@ function sanitizeBookingUrl(bookingUrl: string, gdprConsentGranted: boolean): st
   if (gdprConsentGranted) {
     return bookingUrl;
   }
-  try {
-    const parsed = new URL(bookingUrl);
-    for (const key of [
-      "r29_click_id",
-      "click_id",
-      "gclid",
-      "fbclid",
-      "msclkid",
-      "email",
-      "utm_term",
-      "utm_content",
-    ]) {
-      parsed.searchParams.delete(key);
-    }
-    return parsed.toString();
-  } catch {
-    return bookingUrl;
-  }
+  return new URL(bookingUrl).origin;
 }
 
 function evaluateAttributionUtmCapture(
@@ -181,7 +175,42 @@ function evaluateAttributionUtmCapture(
 }
 
 function createAttributionUtmCapturePrismaRouteHandlers(deps: AttributionUtmCapturePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class AttributionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const prior = await this.findActiveById(params.tenantId, params.id);
+      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (prior.version !== params.expectedVersion)
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      const value = JSON.parse(prior.payloadJson);
+      if (
+        value.gdprConsentGranted &&
+        params.payload.gdprConsentGranted !== false &&
+        params.status !== "GDPR_REDACTED"
+      )
+        return super.updateWithOptimisticLock(params);
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: "GDPR_REDACTED",
+        payload: {
+          gdprConsentGranted: false,
+          bookingUrl: new URL(value.bookingUrl).origin,
+          capturedClickId: null,
+          piiStripped: true,
+          utmTerm: null,
+          utmContent: null,
+          r26DealId: null,
+          roasAttestationHmac: null,
+          attributionDigest: null,
+          firstPartyQueryPassActive: false,
+          closedLoopRoasReady: false,
+          recommendedState: "GDPR_REDACTED",
+        },
+      });
+    }
+  }
+  const repository = new AttributionRepository(
     "R18-F52",
     deps.prisma.alcalenAttributionUtmCaptureF52,
     deps.prisma.alcalenUsageLedger
@@ -209,6 +238,15 @@ function createAttributionUtmCapturePrismaRouteHandlers(deps: AttributionUtmCapt
       const evaluation = evaluateAttributionUtmCapture(input, deps.signingSecret);
       return {
         ...evaluation,
+        ...(!input.gdprConsentGranted
+          ? {
+              r26DealId: null,
+              roasAttestationHmac: null,
+              attributionDigest: null,
+              firstPartyQueryPassActive: false,
+              closedLoopRoasReady: false,
+            }
+          : {}),
       };
     },
   });
