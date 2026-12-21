@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import type { AlcalenRole, AuthenticatedActor, GuardDecision } from "./alcalen-auth";
 import { runtimeEnv } from "./alcalen-env";
+import { initialAlcalenStatus } from "./alcalen-feature-status";
 import type {
   AlcalenStateModelDelegate,
   AlcalenStateRow,
@@ -598,7 +599,7 @@ async function handleAlcalenPost<
     const { record, deduplicated } = await config.repository.createOrDeduplicate({
       tenantId: auth.actor.tenantId,
       idempotencyKey,
-      status: degraded ? "DEGRADED_FALLBACK" : "ACTIVE",
+      status: initialAlcalenStatus(config.featureId, degraded),
       payload: domainPayload,
     });
 

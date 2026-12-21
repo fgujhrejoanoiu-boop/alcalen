@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { initialAlcalenStatus } from "../../../api/v2/src/modules/alcalen/alcalen-feature-status";
 import { buildAuthHeaders, fetchCrudList } from "./AlcalenBatch2CrudClient";
 import { createBatch16CrudClient } from "./AlcalenBatch16CrudClient";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
@@ -15,6 +16,21 @@ import {
 const input = { name: "A", status: "ACTIVE", config: { label: "supplied" } };
 
 describe("Shared Alcalen web contract", () => {
+  it("starts every state in an editable phase without claiming approval, rendering or payment", () => {
+    for (const key of Object.keys(FEATURE_ADAPTERS)) {
+      for (const degraded of [true, false]) {
+        const status = initialAlcalenStatus(`R18-F${key.slice(1)}`, degraded);
+        expect(resolveValidUpdateStatus(key, status)).toBe(status);
+      }
+    }
+    expect(initialAlcalenStatus("R18-F12", false)).toBe("PENDING_APPROVAL");
+    expect(initialAlcalenStatus("R18-F24", true)).toBe("QUEUED");
+    expect(initialAlcalenStatus("R18-F48", false)).toBe("REAUTH_PENDING");
+    expect(initialAlcalenStatus("R18-F21", true)).toBe("DEGRADED");
+    expect(initialAlcalenStatus("R18-F01", true)).toBe("DEGRADED_FALLBACK");
+    expect(() => initialAlcalenStatus("unknown", false)).toThrow();
+  });
+
   it("sends only supplied inputs for every feature and never maps pause to a destructive state", () => {
     expect(Object.keys(FEATURE_ADAPTERS)).toHaveLength(80);
     for (const [key, adapter] of Object.entries(FEATURE_ADAPTERS)) {

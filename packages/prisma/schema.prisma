@@ -4708,12 +4708,13 @@ model AlcalenMobilePwaHostF76 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f76_tenant_idempotency_uq", map: "alcalen_f76_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f76_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f76_tenant_status_idx")
   @@map("alcalen_mobile_pwa_host_f76")
 }
@@ -4724,12 +4725,13 @@ model AlcalenOutcomeCaptureF77 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f77_tenant_idempotency_uq", map: "alcalen_f77_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f77_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f77_tenant_status_idx")
   @@map("alcalen_outcome_capture_f77")
 }
@@ -4740,12 +4742,13 @@ model AlcalenMigratorF78 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f78_tenant_idempotency_uq", map: "alcalen_f78_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f78_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f78_tenant_status_idx")
   @@map("alcalen_migrator_f78")
 }
@@ -4756,12 +4759,13 @@ model AlcalenAiModelResearchF79 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f79_tenant_idempotency_uq", map: "alcalen_f79_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f79_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f79_tenant_status_idx")
   @@map("alcalen_ai_model_research_f79")
 }
@@ -4772,12 +4776,13 @@ model AlcalenAutonomousNlF80 {
   idempotencyKey String    @map("idempotency_key")
   status         String    @default("ACTIVE")
   payloadJson    String    @map("payload_json") @db.Text
+  auditChecksum  String    @map("audit_checksum")
   version        Int       @default(1)
   deletedAt      DateTime? @map("deleted_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  @@unique([tenantId, idempotencyKey], name: "alcalen_f80_tenant_idempotency_uq", map: "alcalen_f80_tenant_idempotency_uq")
+  @@unique([tenantId, idempotencyKey], map: "alcalen_f80_tenant_idempotency_uq")
   @@index([tenantId, status, deletedAt], name: "alcalen_f80_tenant_status_idx")
   @@map("alcalen_autonomous_nl_f80")
 }

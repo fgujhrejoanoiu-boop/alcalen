@@ -8,7 +8,10 @@ import { z } from "zod";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { sha256Hex } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
-import type { AlcalenBatch3PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
+import type {
+  AlcalenBatch3PrismaClient,
+  AlcalenStateModelDelegate,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
@@ -71,6 +74,43 @@ afterAll(async () => {
   resetSingleFeatureRouteHandlersForTests();
   vi.unstubAllEnvs();
   await prisma.$disconnect();
+});
+
+const stateModels = Object.keys(prisma)
+  .filter((name) => /^alcalen.*F\d{2}(State)?$/.test(name))
+  .sort();
+
+describe("Alcalen generated state delegates", () => {
+  it("covers exactly one model for each of the 80 features", () => {
+    const numbers = stateModels.map((name) => Number(name.match(/F(\d{2})(State)?$/)?.[1]));
+    expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: 80 }, (_, i) => i + 1));
+  });
+
+  it.each(stateModels)("persists checksums, unique retries and versions through %s", async (modelName) => {
+    const featureId = `R18-F${modelName.match(/F(\d{2})(State)?$/)?.[1]}`;
+    const model: AlcalenStateModelDelegate = Reflect.get(prisma, modelName);
+    const repo = new PrismaAlcalenStateRepository(featureId, model, prisma.alcalenUsageLedger);
+    const input = { tenantId, idempotencyKey: randomUUID(), status: "ACTIVE", payload: { name: "München" } };
+    const { record, deduplicated } = await repo.createOrDeduplicate(input);
+    expect(deduplicated).toBe(false);
+    expect(record.auditChecksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(await repo.createOrDeduplicate(input)).toMatchObject({
+      record: { id: record.id, version: 1 },
+      deduplicated: true,
+    });
+    expect(await repo.findActiveById(`${tenantId}-other`, record.id)).toBeNull();
+    const edit = { tenantId, id: record.id, expectedVersion: 1, payload: { name: "東京" } };
+    const result = await repo.updateWithOptimisticLock(edit);
+    expect(result.updated).toBe(true);
+    if (!result.updated) throw new Error(result.reason);
+    expect(result.record.version).toBe(2);
+    expect(result.record.auditChecksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.record.auditChecksum).not.toBe(record.auditChecksum);
+    expect(await repo.updateWithOptimisticLock(edit)).toEqual({ updated: false, reason: "VERSION_CONFLICT" });
+    await expect(repo.softDelete(tenantId, record.id, 1)).rejects.toMatchObject({ status: 409 });
+    expect(await repo.softDelete(tenantId, record.id, 2)).toBe(true);
+    expect(await repo.findActiveById(tenantId, record.id)).toBeNull();
+  });
 });
 
 describe("Alcalen HTTP and PostgreSQL", () => {
