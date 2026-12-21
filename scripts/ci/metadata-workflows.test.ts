@@ -30,7 +30,10 @@ describe("PR metadata", () => {
     ["ci: title\n::warning::unexpected", 1],
   ] as const)("validates the title as data %s", (title, expected) => {
     const { run } = validation.jobs["validate-pr"].steps[0];
-    const result = spawnSync("bash", ["-eu", "-c", run], { env: { PR_TITLE: title }, encoding: "utf8" });
+    const result = spawnSync("bash", ["-eu", "-c", run], {
+      env: { NODE_ENV: "test", PR_TITLE: title },
+      encoding: "utf8",
+    });
     expect(result.status, result.stderr).toBe(expected);
   });
   it("denies fork writes and limits manual labeling to the default branch", () => {
