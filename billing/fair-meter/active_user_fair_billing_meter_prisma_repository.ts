@@ -129,7 +129,14 @@ function createActiveUserFairBillingPrismaRouteHandlers(deps: ActiveUserFairBill
       const merged = activeUserFairBillingCreateSchema.safeParse({ ...prior, ...params.payload });
       if (!merged.success) return conflict;
       const input = merged.data;
-      if (current.status === "FINALIZED" && params.payload.activeHostSeats !== undefined) return conflict;
+      if (current.status === "FINALIZED" || current.status === "DISPUTED") {
+        if (
+          params.payload.activeHostSeats !== undefined ||
+          params.status !== "DISPUTED" ||
+          current.status === "DISPUTED"
+        )
+          return conflict;
+      }
       const payload = buildActiveUserFairBillingPayload(
         input,
         params.tenantId,
