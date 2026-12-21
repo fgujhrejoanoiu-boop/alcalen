@@ -70,8 +70,15 @@ it("keeps the idempotency key across a transport failure and resets after succes
   const randomUUID = vi.fn().mockReturnValueOnce("original-key").mockReturnValueOnce("fresh-key");
   vi.stubGlobal("crypto", { randomUUID });
   const attempts: string[] = [];
+  let refreshFinished: (() => void) | undefined;
+  const refresh = new Promise<void>((resolve) => {
+    refreshFinished = resolve;
+  });
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-    if (init.method === "GET") return Response.json({ data: [] });
+    if (init.method === "GET") {
+      if (attempts.length === 2) await refresh;
+      return Response.json({ data: [] });
+    }
     attempts.push(new Headers(init.headers).get("idempotency-key") ?? "");
     if (attempts.length === 1) throw Error("lost response");
     return Response.json({ data: record });
@@ -86,10 +93,18 @@ it("keeps the idempotency key across a transport failure and resets after succes
   await screen.findByText("No records yet for this team.");
   click("Submit");
   await screen.findByText("Saved record entry/1");
-  await waitFor(() => expect((field as HTMLInputElement).value).toBe(""));
+  expect((field as HTMLInputElement).value).toBe("");
+  expect(field.matches(":disabled")).toBe(true);
+  click("Submit");
+  expect(attempts).toEqual(["original-key", "original-key"]);
+  if (!refreshFinished) throw Error("Missing refresh resolver");
+  refreshFinished();
+  await waitFor(() => expect(field.matches(":disabled")).toBe(false));
   fireEvent.change(field, { target: { value: "Other" } });
   click("Submit");
   await waitFor(() => expect(attempts).toEqual(["original-key", "original-key", "fresh-key"]));
+  await waitFor(() => expect(field.matches(":disabled")).toBe(false));
+  expect((field as HTMLInputElement).value).toBe("");
 });
 it("clears previous tenant state and locks the form on denial", async () => {
   const request = vi
