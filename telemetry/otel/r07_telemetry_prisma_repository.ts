@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch3PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -19,14 +19,14 @@ const r07TelemetryDagSchema = z.object({
 const r07TelemetryCreateSchema = z.object({
   serviceName: z.string().min(2),
   traceId: z.string().min(8),
-  spanCount: z.number().int().min(1).default(1),
+  spanCount: z.number().int().safe().min(1).default(1),
   errorRatePct: z.number().min(0).max(100).default(0),
   hasErrorSpan: z.boolean().default(false),
   p95LatencyMs: z.number().min(0),
   sloLatencyThresholdMs: z.number().positive().default(250),
   costAnomalyMultiplier: z.number().min(0).default(1),
   headSampleRate: z.number().min(0.01).max(1).default(0.1),
-  meteringUnits: z.number().int().min(0).default(1),
+  meteringUnits: z.number().int().safe().min(0).default(1),
   idempotencyKey: z.string().min(4).optional(),
   telemetryDag: r07TelemetryDagSchema.optional(),
 });
@@ -93,8 +93,8 @@ function evaluateAdaptiveSampling(
 ): AdaptiveSamplingResult {
   const clampedRate = clampHeadSampleRate(input.headSampleRate);
   const preserveReasons = collectPreserveReasons(input);
-  const traceDigest = createHash("sha256")
-    .update(`${tenantId}:${input.serviceName}:${input.traceId}:${signingSecret}`)
+  const traceDigest = createHmac("sha256", signingSecret)
+    .update(JSON.stringify(["trace.sample.v1", tenantId, input.serviceName, input.traceId]))
     .digest("hex");
 
   let samplingDecision: SamplingDecision;
@@ -106,8 +106,8 @@ function evaluateAdaptiveSampling(
     retained = true;
     effectiveSampleRate = 1;
   } else {
-    const sampleBucket = Number.parseInt(traceDigest.slice(0, 8), 16) / 0xffffffff;
-    const sampled = sampleBucket <= clampedRate;
+    const sampleBucket = Number.parseInt(traceDigest.slice(0, 8), 16) / 0x100000000;
+    const sampled = sampleBucket < clampedRate;
     samplingDecision = sampled ? "HEAD_SAMPLED" : "DROPPED_NORMAL";
     retained = sampled;
     effectiveSampleRate = clampedRate;
