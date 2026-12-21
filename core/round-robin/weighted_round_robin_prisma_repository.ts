@@ -36,7 +36,7 @@ const weightedRoundRobinCreateSchema = z.object({
 const weightedRoundRobinUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "PAUSED", "REBALANCED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "PAUSED", "DEGRADED_FALLBACK"]).optional(),
   doubleBookingCount: z.number().int().min(0).max(100).optional(),
 });
 
@@ -84,7 +84,27 @@ function selectNextWeightedRep(reps: readonly RepCapacityInput[]): {
 }
 
 function createWeightedRoundRobinPrismaRouteHandlers(deps: WeightedRoundRobinPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const count = params.payload.doubleBookingCount;
+      const prior = JSON.parse(row.payloadJson);
+      if (typeof count === "number") {
+        if (count < prior.doubleBookingCount) return conflict;
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { doubleBookingCount: count, slaCompliant: count === 0 && prior.selectedRepId !== null },
+        });
+      }
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F43",
     deps.prisma.alcalenWeightedRoundRobinQueueF43,
     deps.prisma.alcalenUsageLedger

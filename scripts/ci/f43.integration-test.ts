@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/weighted-capacity-aware-round-robin/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/weighted-round-robin/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F43",
   ["weighted-capacity-aware-round-robin", primary],
   ["weighted-round-robin", alias],
@@ -28,5 +29,14 @@ verifyFeatureRoutes(
       ],
       [{ reps: [] }, 400],
     ],
+  },
+  {
+    "preserves collision evidence despite an attempted counter reset": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "REBALANCED" }, 400);
+      const conflict = await patch(row, { doubleBookingCount: 1 });
+      expect(JSON.parse(conflict.payloadJson).slaCompliant).toBe(false);
+      await patch(conflict, { doubleBookingCount: 0 }, 409);
+    },
   }
 );

@@ -237,7 +237,7 @@ describe("R18-F43 Weighted & Capacity-Aware Round-Robin Prisma Route Handlers", 
       new Request("https://alcalen.test/api/v2/alcalen/weighted-round-robin", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "REBALANCED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
