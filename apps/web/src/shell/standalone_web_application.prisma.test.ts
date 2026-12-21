@@ -192,7 +192,7 @@ describe("R18-F38 Standalone Web Application Prisma Route Handlers", () => {
     };
 
     const payload = {
-      userId: "usr-sarah",
+      userId: "admin-38",
       activeRoute: "/routing-forms",
       themeTokenSet: "dark",
       commandPaletteEnabled: true,

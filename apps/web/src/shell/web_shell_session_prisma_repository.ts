@@ -7,6 +7,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../../api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../../api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -25,7 +26,7 @@ const webShellSessionCreateSchema = z.object({
   activeRoute: z.enum(PRIMARY_WEB_ROUTES).default("/bookings"),
   themeTokenSet: z.enum(["light", "dark", "system"]).default("system"),
   commandPaletteEnabled: z.boolean().default(true),
-  standaloneModeVerified: z.boolean().default(true),
+  standaloneModeVerified: z.boolean().default(false),
   lcpMs: z.number().min(0).max(10000).default(780),
   clsScore: z.number().min(0).max(1).default(0.02),
   inpMs: z.number().min(0).max(2000).default(58),
@@ -93,6 +94,12 @@ function createWebShellSessionPrismaRouteHandlers(deps: WebShellSessionPrismaDep
     extractDag: (input) =>
       input.routeNodes && input.routeEdges ? { nodes: input.routeNodes, edges: input.routeEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
+      if (input.userId !== actor.actorId)
+        throw new AlcalenDomainInvariantError(
+          403,
+          "SHELL_ACTOR_MISMATCH",
+          "Cannot open a session for another user"
+        );
       const budget = evaluateWebVitalsBudget(
         input.lcpMs,
         input.clsScore,
