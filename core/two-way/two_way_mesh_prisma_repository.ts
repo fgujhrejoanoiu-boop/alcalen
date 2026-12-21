@@ -14,7 +14,7 @@ import {
 const twoWayMeshCreateSchema = z.object({
   calendarProvider: z.enum(["GOOGLE", "OUTLOOK", "CALDAV"]),
   externalCalendarId: z.string().min(2),
-  syncCursor: z.string().min(1),
+  syncCursor: z.string().trim().min(1).max(4096),
   conflictStrategy: z.enum(["SERVER_WINS", "LATEST_ETAG", "MANUAL_REVIEW"]).default("LATEST_ETAG"),
   idempotencyKey: z.string().min(4).optional(),
   syncNodes: z.array(z.string()).optional(),
@@ -25,7 +25,7 @@ const twoWayMeshUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "SYNCED", "CONFLICT", "PAUSED", "DEGRADED_FALLBACK"]).optional(),
-  syncCursor: z.string().min(1).optional(),
+  syncCursor: z.string().trim().min(1).max(4096).optional(),
 });
 
 type TwoWayMeshCreateInput = z.infer<typeof twoWayMeshCreateSchema>;
@@ -62,15 +62,38 @@ function resolveSyncConflict(
   if (strategy === "MANUAL_REVIEW") {
     return { outcome: "ESCALATE_MANUAL_REVIEW", winningEtag: null };
   }
-  const remoteWins = remoteEtag.localeCompare(localEtag) > 0;
-  return {
-    outcome: remoteWins ? "ACCEPT_REMOTE" : "KEEP_LOCAL",
-    winningEtag: remoteWins ? remoteEtag : localEtag,
-  };
+  return { outcome: "ESCALATE_MANUAL_REVIEW", winningEtag: null };
 }
 
 function createTwoWayMeshPrismaRouteHandlers(deps: TwoWayMeshPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class CursorRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      if (params.payload.syncCursor === undefined) return super.updateWithOptimisticLock(params);
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion)
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      const prior = JSON.parse(row.payloadJson);
+      const etagDigest = createHmac("sha256", deps.signingSecret)
+        .update(
+          JSON.stringify([
+            params.tenantId,
+            prior.calendarProvider,
+            prior.externalCalendarId,
+            params.payload.syncCursor,
+            prior.conflictStrategy,
+          ])
+        )
+        .digest("hex");
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: { syncCursor: null, etagDigest, conflictResolutionOutcome: "AWAITING_PROVIDER" },
+      });
+    }
+  }
+  const repository = new CursorRepository(
     "R18-F08",
     deps.prisma.alcalenCoreF08State,
     deps.prisma.alcalenUsageLedger
@@ -92,18 +115,20 @@ function createTwoWayMeshPrismaRouteHandlers(deps: TwoWayMeshPrismaDeps) {
     computeDomainPayload: (input, actor, degraded) => {
       const etagDigest = createHmac("sha256", deps.signingSecret)
         .update(
-          `${actor.tenantId}:${input.calendarProvider}:${input.externalCalendarId}:${input.syncCursor}:${input.conflictStrategy}`
+          JSON.stringify([
+            actor.tenantId,
+            input.calendarProvider,
+            input.externalCalendarId,
+            input.syncCursor,
+            input.conflictStrategy,
+          ])
         )
         .digest("hex");
-      const conflictResolutionOutcome = resolveSyncConflict(
-        input.conflictStrategy,
-        etagDigest,
-        etagDigest
-      ).outcome;
+      const conflictResolutionOutcome = "AWAITING_PROVIDER";
       return {
         calendarProvider: input.calendarProvider,
         externalCalendarId: input.externalCalendarId,
-        syncCursor: input.syncCursor,
+
         conflictStrategy: input.conflictStrategy,
         conflictResolutionOutcome,
         etagDigest,
