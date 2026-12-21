@@ -18,24 +18,32 @@ const VOICE_TTS_CONTRACT_VERSION = "contracts.audio.tts.http.v1";
 const VOICE_TTS_SLA_TARGET_TTFA_MS = 220;
 const BCP47_LOCALE_REGEX = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
-const r02VoiceTtsCreateSchema = z.object({
-  sessionId: z.string().min(2),
-  locale: z.string().regex(BCP47_LOCALE_REGEX, "locale must be a valid BCP-47 tag").default("en-US"),
-  voiceProfile: z.string().min(2).default("alcalen-neural-aria-v2"),
-  voiceCommandIntent: z
-    .enum(["reschedule", "summarize", "book_slot", "read_agenda", "cancel_event", "dictate_note"])
-    .default("read_agenda"),
-  transcript: z.string().min(1).max(4000),
-  codec: z.enum(["opus", "pcm16"]).default("opus"),
-  sampleRateHz: z.union([z.literal(16000), z.literal(24000), z.literal(48000)]).default(24000),
-  vadThreshold: z.number().min(0.1).max(0.95).default(0.55),
-  frameDurationMs: z.number().int().min(10).max(120).default(20),
-  ttfaMs: z.number().min(0).max(30000).default(145),
-  idempotencyKey: z.string().min(4).optional(),
-  pipelineNodes: z.array(z.string()).optional(),
-  pipelineEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const r02VoiceTtsCreateSchema = z
+  .object({
+    sessionId: z.string().min(2),
+    locale: z.string().regex(BCP47_LOCALE_REGEX, "locale must be a valid BCP-47 tag").default("en-US"),
+    voiceProfile: z.string().min(2).default("alcalen-neural-aria-v2"),
+    voiceCommandIntent: z
+      .enum(["reschedule", "summarize", "book_slot", "read_agenda", "cancel_event", "dictate_note"])
+      .default("read_agenda"),
+    transcript: z.string().trim().min(1).max(4000),
+    codec: z.enum(["opus", "pcm16"]).default("opus"),
+    sampleRateHz: z.union([z.literal(16000), z.literal(24000), z.literal(48000)]).default(24000),
+    vadThreshold: z.number().min(0.1).max(0.95).default(0.55),
+    frameDurationMs: z.number().int().min(10).max(120).default(20),
+    ttfaMs: z.number().min(0).max(30000).default(145),
+    idempotencyKey: z.string().min(4).optional(),
+    pipelineNodes: z.array(z.string()).optional(),
+    pipelineEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    try {
+      Intl.getCanonicalLocales(v.locale);
+      return v.codec !== "opus" || [10, 20, 40, 60].includes(v.frameDurationMs);
+    } catch {
+      return false;
+    }
+  }, "Invalid audio frame or locale");
 const r02VoiceTtsUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
