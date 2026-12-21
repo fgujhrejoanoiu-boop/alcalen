@@ -366,7 +366,7 @@ describe("R18-F45 White-Label Scheduling Atoms SDK v2 Prisma Route Suite", () =>
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "PUBLISHED",
+          status: "ACTIVE",
           gzippedBytes: 16200,
         }),
       })

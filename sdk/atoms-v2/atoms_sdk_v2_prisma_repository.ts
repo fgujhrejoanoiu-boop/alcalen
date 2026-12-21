@@ -50,7 +50,7 @@ const atomsSdkV2CreateSchema = z.object({
 const atomsSdkV2UpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: atomStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "DEPRECATED", "DEGRADED_FALLBACK"]).optional(),
   gzippedBytes: z.number().int().min(1).optional(),
 });
 
@@ -183,7 +183,33 @@ function buildAtomsSdkV2Payload(
 }
 
 function createAtomsSdkV2PrismaRouteHandlers(deps: AtomsSdkV2PrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "DEPRECATED") return conflict;
+      if (params.status === "DEPRECATED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { allowedOrigin: null, scopedWidgetJwtAttestation: null, atomBundleDigest: null },
+        });
+      const prior = JSON.parse(row.payloadJson);
+      const input = atomsSdkV2CreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!input.success) return conflict;
+      const payload = buildAtomsSdkV2Payload(
+        input.data,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     FEATURE_ID,
     deps.prisma.alcalenSchedulingAtomConfigF45,
     deps.prisma.alcalenUsageLedger
