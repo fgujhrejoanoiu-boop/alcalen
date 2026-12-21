@@ -11,24 +11,35 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const regionalDataResidencyCreateSchema = z.object({
-  jurisdiction: z.enum(["EU_FRANKFURT", "US_EAST", "IN_MUMBAI", "AP_SINGAPORE", "CH_ZURICH"]),
-  primaryDbClusterId: z.string().min(3).max(128),
-  kmsKeyArn: z.string().min(8).max(256),
-  crossBorderReplicationBlocked: z.boolean().default(true),
-  piiTokenizationEnabled: z.boolean().default(true),
-  retentionDays: z.number().int().min(30).max(3650).default(365),
-  complianceFrameworks: z.array(z.enum(["GDPR", "DPDP_IN", "HIPAA", "SOC2", "ISO27001", "FINMA"])).min(1),
-  idempotencyKey: z.string().min(4).optional(),
-  residencyNodes: z.array(z.string()).optional(),
-  residencyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const regionalDataResidencyCreateSchema = z
+  .object({
+    jurisdiction: z.enum(["EU_FRANKFURT", "US_EAST", "IN_MUMBAI", "AP_SINGAPORE", "CH_ZURICH"]),
+    primaryDbClusterId: z.string().min(3).max(128),
+    kmsKeyArn: z.string().min(8).max(256),
+    crossBorderReplicationBlocked: z.literal(true).default(true),
+    piiTokenizationEnabled: z.literal(true).default(true),
+    retentionDays: z.number().int().min(30).max(3650).default(365),
+    complianceFrameworks: z.array(z.enum(["GDPR", "DPDP_IN", "HIPAA", "SOC2", "ISO27001", "FINMA"])).min(1),
+    idempotencyKey: z.string().min(4).optional(),
+    residencyNodes: z.array(z.string()).optional(),
+    residencyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const region = {
+      EU_FRANKFURT: "eu-central-1",
+      US_EAST: "us-east-1",
+      IN_MUMBAI: "ap-south-1",
+      AP_SINGAPORE: "ap-southeast-1",
+      CH_ZURICH: "eu-central-2",
+    }[v.jurisdiction];
+    const arn = /^arn:aws:kms:([a-z0-9-]+):\d{12}:key\/[A-Za-z0-9_-]+$/.exec(v.kmsKeyArn);
+    return arn?.[1] === region;
+  }, "KMS region and jurisdiction must match");
 const regionalDataResidencyUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "MIGRATING", "LOCKED", "DEGRADED_FALLBACK"]).optional(),
-  crossBorderReplicationBlocked: z.boolean().optional(),
+  crossBorderReplicationBlocked: z.literal(true).optional(),
 });
 
 type RegionalDataResidencyCreateInput = z.infer<typeof regionalDataResidencyCreateSchema>;
