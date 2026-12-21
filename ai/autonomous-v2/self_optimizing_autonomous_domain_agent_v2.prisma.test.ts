@@ -232,11 +232,15 @@ describe("R18-F35 Self-Optimizing Autonomous Domain Agent v2 Prisma Route Handle
       slaCompliant: boolean;
       withinBounds: boolean;
       consumedTokens: number;
+      estimatedTokens: number;
+      executedSteps: number;
       executionTraceDigest: string;
     };
     expect(parsed1.slaCompliant).toBe(true);
     expect(parsed1.withinBounds).toBe(true);
-    expect(parsed1.consumedTokens).toBe(3800);
+    expect(parsed1.estimatedTokens).toBe(3800);
+    expect(parsed1.consumedTokens).toBe(0);
+    expect(parsed1.executedSteps).toBe(0);
     expect(parsed1.executionTraceDigest).toHaveLength(64);
     expect(ledger.length).toBeGreaterThan(0);
 
@@ -253,7 +257,7 @@ describe("R18-F35 Self-Optimizing Autonomous Domain Agent v2 Prisma Route Handle
       new Request("https://alcalen.test/api/v2/alcalen/autonomous-agent-v2", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "COMPLETED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "BUDGET_HALTED" }),
       })
     );
     expect(patchOk.status).toBe(200);

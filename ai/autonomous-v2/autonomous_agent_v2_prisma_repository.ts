@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch7PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -7,6 +7,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -22,7 +23,11 @@ const autonomousAgentV2CreateSchema = z.object({
   goalPrompt: z.string().min(4).max(512),
   maxSteps: z.number().int().min(1).max(25).default(8),
   tokenBudget: z.number().int().min(500).max(200000).default(16000),
-  steps: z.array(planStepSchema).min(1).max(25),
+  steps: z
+    .array(planStepSchema)
+    .min(1)
+    .max(25)
+    .refine((list) => new Set(list.map((s) => s.stepId)).size === list.length, "Duplicate plan step"),
   sandboxSpinUpMs: z.number().min(0).max(10000).default(620),
   idempotencyKey: z.string().min(4).optional(),
   planNodes: z.array(z.string()).optional(),
@@ -32,7 +37,7 @@ const autonomousAgentV2CreateSchema = z.object({
 const autonomousAgentV2UpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "COMPLETED", "BUDGET_HALTED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "BUDGET_HALTED", "DEGRADED_FALLBACK"]).optional(),
   sandboxSpinUpMs: z.number().min(0).max(10000).optional(),
 });
 
@@ -111,18 +116,30 @@ function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2Prism
       input.planNodes && input.planEdges ? { nodes: input.planNodes, edges: input.planEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
       const planEval = evaluateBoundedPlanGraph(input.steps, input.maxSteps, input.tokenBudget);
-      const executionTraceDigest = createHash("sha256")
+      if (!planEval.withinBounds)
+        throw new AlcalenDomainInvariantError(422, planEval.haltReason, "Plan exceeds execution limits");
+      const executionTraceDigest = createHmac("sha256", deps.signingSecret)
         .update(
-          `${actor.tenantId}:${input.goalPrompt}:${input.steps.map((s) => `${s.stepId}:${s.phase}`).join("|")}`
+          JSON.stringify([
+            actor.tenantId,
+            actor.actorId,
+            input.goalPrompt,
+            input.steps,
+            input.maxSteps,
+            input.tokenBudget,
+          ])
         )
         .digest("hex");
       return {
         contractVersion: "internal.core.v1",
-        goalPrompt: input.goalPrompt,
+        approvalRequired: input.steps.some((s) => s.phase === "act"),
+        steps: input.steps,
+        executionState: "PROPOSED",
         maxSteps: input.maxSteps,
         tokenBudget: input.tokenBudget,
-        executedSteps: planEval.executedSteps,
-        consumedTokens: planEval.consumedTokens,
+        executedSteps: 0,
+        consumedTokens: 0,
+        estimatedTokens: planEval.consumedTokens,
         withinBounds: planEval.withinBounds,
         haltReason: planEval.haltReason,
         sandboxSpinUpMs: input.sandboxSpinUpMs,
