@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
+import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import * as primary from "../../apps/web/app/api/v2/alcalen/mcp-gateway/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/typed-mcp-server-tool-schema-contract/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F12",
   ["mcp-gateway", primary],
   ["typed-mcp-server-tool-schema-contract", alias],
@@ -55,5 +57,45 @@ verifyFeatureRoutes(
       [{ arguments: { bookingId: { secret: 1 }, notifyHost: true } }, 400],
     ],
     excluded: ["r22-capability-secret-token-alpha-001", "bk-42"],
+  },
+  {
+    "denies self-approval and revoked capability before accepting an independent decision": async ({
+      create,
+      patch,
+      tenantId,
+      secret,
+      read,
+    }) => {
+      const record = await create();
+      await patch(record, { status: "APPROVED", approvalDecision: "APPROVE" }, 403);
+      const review = async (id: string, role: "admin" | "operator", version = 1) =>
+        alias.PATCH(
+          new Request("https://calendar.example.invalid/api/v2/alcalen/mcp-gateway", {
+            method: "PATCH",
+            headers: {
+              "content-type": "application/json",
+              authorization:
+                "Bearer " + issueAlcalenBearerToken({ sub: id, tenantId, roles: [role] }, secret),
+            },
+            body: JSON.stringify({
+              id: record.id,
+              expectedVersion: version,
+              status: "APPROVED",
+              approvalDecision: "APPROVE",
+            }),
+          })
+        );
+      expect((await review("reviewer", "operator")).status).toBe(403);
+      const active = runtimeEnv.ALCALEN_MCP_GRANTS;
+      vi.stubEnv("ALCALEN_MCP_GRANTS", "[]");
+      expect((await review("reviewer", "admin")).status).toBe(403);
+      vi.stubEnv("ALCALEN_MCP_GRANTS", active);
+      const responses = await Promise.all([review("reviewer-a", "admin"), review("reviewer-b", "admin")]);
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+      const saved = await read(record.id);
+      const winner = responses[0].status === 200 ? "reviewer-a" : "reviewer-b";
+      expect(JSON.parse(saved.payloadJson)).toMatchObject({ approvalState: "APPROVED", reviewedBy: winner });
+      expect((await review("reviewer", "admin", 2)).status).toBe(409);
+    },
   }
 );

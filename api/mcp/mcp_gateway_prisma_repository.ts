@@ -199,8 +199,70 @@ interface McpGatewayPrismaDeps {
   rateLimiter?: TenantTokenBucketLimiter;
 }
 
-function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+function hasActiveCapability(data: Record<string, unknown>, tenantId: string) {
+  try {
+    const matches = z
+      .array(capabilitySchema)
+      .parse(JSON.parse(runtimeEnv.ALCALEN_MCP_GRANTS ?? "[]"))
+      .filter((g) => g.tokenHash === data.capabilityTokenDigest);
+    if (matches.length !== 1) return false;
+    const [grant] = matches;
+    return (
+      grant.tenantId === tenantId &&
+      grant.actorId === data.requesterId &&
+      grant.serverId === data.serverId &&
+      grant.scope === data.requiredScope &&
+      grant.toolName === data.toolName &&
+      grant.toolVersion === data.toolVersion &&
+      grant.schemaHash === data.schemaFingerprint &&
+      grant.riskTier === data.riskTier &&
+      Date.parse(grant.expiresAt) > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+class InvocationRepository extends PrismaAlcalenStateRepository {
+  reviewerId?: string;
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const row = await this.findActiveById(params.tenantId, params.id);
+    if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+    const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (row.version !== params.expectedVersion || row.status !== "PENDING_APPROVAL") return conflict;
+    const data = JSON.parse(row.payloadJson);
+    if (params.status === "APPROVED" || params.status === "REJECTED") {
+      if (!this.reviewerId || !data.requesterId || this.reviewerId === data.requesterId)
+        throw new AlcalenDomainInvariantError(
+          403,
+          "INDEPENDENT_REVIEW_REQUIRED",
+          "A separate administrator must review this request"
+        );
+      if (params.status === "APPROVED" && !hasActiveCapability(data, params.tenantId))
+        throw new AlcalenDomainInvariantError(
+          403,
+          "CAPABILITY_DENIED",
+          "Capability has expired or been withdrawn"
+        );
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          reviewedBy: this.reviewerId,
+          reviewedAt: new Date().toISOString(),
+          reviewerNote: params.payload.reviewerNote ?? null,
+          approvalState: params.status,
+          approvalDecision: params.status === "APPROVED" ? "APPROVE" : "REJECT",
+          capabilityAuthorized: params.status === "APPROVED",
+        },
+      });
+    }
+    if (params.payload.reviewerNote !== undefined) return conflict;
+    return super.updateWithOptimisticLock(params);
+  }
+}
+function invocationHandlers(deps: McpGatewayPrismaDeps, review = false) {
+  const repository = new InvocationRepository(
     "R18-F12",
     deps.prisma.alcalenMcpToolInvocationF12,
     deps.prisma.alcalenUsageLedger
@@ -211,7 +273,12 @@ function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
     eventType: "com.meridian.r18.typed_mcp_server_tool_schema_contract.v1",
     routePath: "/api/v2/alcalen/typed-mcp-server-tool-schema-contract",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (request) => {
+      if (!review) return deps.resolveAuth(request);
+      const auth = await deps.resolveAuth({ ...request, requiredRoles: ["admin"] });
+      if (auth.ok) repository.reviewerId = auth.actor.actorId;
+      return auth;
+    },
     signingSecret: deps.signingSecret,
     createSchema: mcpGatewayCreateSchema,
     updateSchema: mcpGatewayUpdateSchema,
@@ -244,6 +311,7 @@ function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
 
       return {
         contractVersion: "contracts.mcp.gateway.v1",
+        requesterId: actor.actorId,
         serverId: input.serverId,
         toolName: input.toolName,
         toolVersion: input.toolVersion,
@@ -259,11 +327,21 @@ function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
     },
   });
 
+  return base;
+}
+function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
+  const base = invocationHandlers(deps);
+  // Each review binds its own principal. Parallel reviewers only share resilience controls.
+  const review = (request: Request) =>
+    invocationHandlers({ ...deps, rateLimiter: base.limiter, circuitBreaker: base.circuit }, true).PATCH(
+      request
+    );
   return {
     ...base,
+    PATCH: review,
     handleGet: base.GET,
     handlePost: base.POST,
-    handlePatch: base.PATCH,
+    handlePatch: review,
     handleDelete: base.DELETE,
   };
 }

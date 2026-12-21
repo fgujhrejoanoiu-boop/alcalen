@@ -319,10 +319,18 @@ describe("R18-F12 Typed MCP Server & Tool-Schema Contract — Live Prisma & Rout
     );
     expect(getRes.status).toBe(200);
 
+    const reviewer = {
+      authorization:
+        "Bearer " +
+        issueAlcalenBearerToken(
+          { sub: "independent-reviewer", tenantId: "org-42", roles: ["admin"] },
+          SECRET
+        ),
+    };
     const approveRes = await handlers.handlePatch(
       new Request("https://alcalen.local/api/v2/alcalen/mcp-gateway", {
         method: "PATCH",
-        headers: { ...headers, "content-type": "application/json" },
+        headers: { ...reviewer, "content-type": "application/json" },
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
@@ -333,7 +341,13 @@ describe("R18-F12 Typed MCP Server & Tool-Schema Contract — Live Prisma & Rout
       })
     );
     expect(approveRes.status).toBe(200);
-    expect((await approveRes.json()).data.version).toBe(2);
+    const approved = (await approveRes.json()).data;
+    expect(approved.version).toBe(2);
+    expect(JSON.parse(approved.payloadJson)).toMatchObject({
+      reviewedBy: "independent-reviewer",
+      approvalState: "APPROVED",
+      requesterId: "user-org-42",
+    });
     expect(ledger.length).toBe(2);
 
     const conflictRes = await handlers.handlePatch(
