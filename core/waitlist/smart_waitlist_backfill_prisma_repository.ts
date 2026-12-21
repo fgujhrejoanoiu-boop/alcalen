@@ -19,7 +19,7 @@ const waitlistEntrySchema = z.object({
 });
 
 const smartWaitlistBackfillCreateSchema = z.object({
-  cancelledSlotId: z.string().min(1).max(128),
+  cancelledSlotId: z.string().trim().min(1).max(128),
   waitlistEntries: z
     .array(waitlistEntrySchema)
     .min(1)
@@ -50,6 +50,7 @@ type SmartWaitlistBackfillCreateInput = z.infer<typeof smartWaitlistBackfillCrea
 type SmartWaitlistBackfillUpdateInput = z.infer<typeof smartWaitlistBackfillUpdateSchema>;
 
 interface SmartWaitlistBackfillPrismaDeps {
+  reserveSlot: (tenantId: string, slot: string) => Promise<boolean>;
   prisma: Pick<AlcalenBatch11PrismaClient, "alcalenSmartWaitlistBackfillF54" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -158,6 +159,21 @@ function rankWaitlistBackfillCandidates(
   };
 }
 
+// All contenders for a tenant and slot serialize in the same write transaction.
+// Use a separate read after locking to see the prior committed winner under READ COMMITTED.
+async function reserveWaitlistSlot(
+  transaction: import("@calcom/prisma").PrismaTransaction | undefined,
+  tenantId: string,
+  slot: string
+) {
+  if (!transaction) throw Error("Waitlist slot claims require a transaction");
+  const key = JSON.stringify(["waitlist-v1", tenantId, slot]);
+  await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`;
+  const rows = await transaction.$queryRaw<
+    { id: string }[]
+  >`SELECT id FROM "alcalen_smart_waitlist_backfills_f54" WHERE "tenantId"=${tenantId} AND status='CLAIMED' AND "deletedAt" IS NULL AND "payloadJson"::jsonb->>'cancelledSlotId'=${slot} LIMIT 1`;
+  return rows.length === 0;
+}
 function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackfillPrismaDeps) {
   class ClaimRepository extends PrismaAlcalenStateRepository {
     override async updateWithOptimisticLock(
@@ -177,6 +193,7 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
           )
         )
           return conflict;
+        if (!(await deps.reserveSlot(params.tenantId, plan.cancelledSlotId))) return conflict;
       } else if (candidate !== undefined) return conflict;
       const latency = params.payload.claimLatencySec;
       return super.updateWithOptimisticLock({
@@ -247,6 +264,7 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
 }
 
 export {
+  reserveWaitlistSlot,
   createSmartWaitlistBackfillPrismaRouteHandlers,
   eligibleForChannel,
   rankWaitlistBackfillCandidates,

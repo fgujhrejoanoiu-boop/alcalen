@@ -160,7 +160,19 @@ function createWaitlistHarness() {
   };
 
   const resolveAuth = createDbAlcalenAuthResolver({ prisma, signingSecret: SECRET });
-  const deps: SmartWaitlistBackfillPrismaDeps = { prisma, resolveAuth, signingSecret: SECRET };
+  const deps: SmartWaitlistBackfillPrismaDeps = {
+    prisma,
+    resolveAuth,
+    signingSecret: SECRET,
+    reserveSlot: async (tenantId, slot) =>
+      !rows.some(
+        (row) =>
+          row.tenantId === tenantId &&
+          row.status === "CLAIMED" &&
+          !row.deletedAt &&
+          JSON.parse(row.payloadJson).cancelledSlotId === slot
+      ),
+  };
   return { handlers: createSmartWaitlistBackfillPrismaRouteHandlers(deps), rows, ledger };
 }
 
