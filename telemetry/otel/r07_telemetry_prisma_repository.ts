@@ -128,7 +128,24 @@ function evaluateAdaptiveSampling(
 }
 
 function createR07TelemetryPrismaRouteHandlers(deps: R07TelemetryPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const parsed = r07TelemetryCreateSchema.safeParse({
+        ...JSON.parse(row.payloadJson),
+        ...params.payload,
+      });
+      if (!parsed.success) return conflict;
+      const sampling = evaluateAdaptiveSampling(parsed.data, params.tenantId, deps.signingSecret);
+      return super.updateWithOptimisticLock({ ...params, payload: { ...params.payload, ...sampling } });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F11",
     deps.prisma.alcalenTelemetrySloWindowF11,
     deps.prisma.alcalenUsageLedger
