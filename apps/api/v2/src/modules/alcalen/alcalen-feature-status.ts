@@ -129,7 +129,7 @@ const FEATURE_ADAPTERS: Record<string, AlcalenFeatureUiAdapter> = {
 function initialAlcalenStatus(featureId: string, degraded: boolean): string {
   const key = featureId.replace(/^R18-F/, "f");
   const feature = FEATURE_ADAPTERS[key];
-  if (!feature || !Object.hasOwn(FEATURE_ADAPTERS, key)) throw new Error("Unknown feature");
+  if (!feature || !Object.getOwnPropertyDescriptor(FEATURE_ADAPTERS, key)) throw new Error("Unknown feature");
   if (degraded) {
     if (feature.allowedUpdateStatuses.includes("DEGRADED_FALLBACK")) return "DEGRADED_FALLBACK";
     if (feature.allowedUpdateStatuses.includes("DEGRADED")) return "DEGRADED";
