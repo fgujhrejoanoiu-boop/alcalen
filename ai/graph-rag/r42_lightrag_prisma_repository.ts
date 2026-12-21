@@ -18,18 +18,26 @@ const graphEdgeSchema = z.object({
   weight: z.number().min(0).max(1).default(0.8),
 });
 
-const r42LightragCreateSchema = z.object({
-  queryText: z.string().min(2).max(512),
-  seedEntityId: z.string().min(1).max(128),
-  entities: z.array(z.string().min(1).max(128)).min(1).max(100),
-  edges: z.array(graphEdgeSchema).min(1).max(250),
-  maxHops: z.number().int().min(1).max(3).default(2),
-  queryLatencyMs: z.number().min(0).max(5000).default(84),
-  idempotencyKey: z.string().min(4).optional(),
-  dagNodes: z.array(z.string()).optional(),
-  dagEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const r42LightragCreateSchema = z
+  .object({
+    queryText: z.string().min(2).max(512),
+    seedEntityId: z.string().min(1).max(128),
+    entities: z.array(z.string().min(1).max(128)).min(1).max(100),
+    edges: z.array(graphEdgeSchema).min(1).max(250),
+    maxHops: z.number().int().min(1).max(3).default(2),
+    queryLatencyMs: z.number().min(0).max(5000).default(84),
+    idempotencyKey: z.string().min(4).optional(),
+    dagNodes: z.array(z.string()).optional(),
+    dagEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const nodes = new Set(v.entities);
+    return (
+      nodes.size === v.entities.length &&
+      nodes.has(v.seedEntityId) &&
+      v.edges.every((e) => nodes.has(e.source) && nodes.has(e.target))
+    );
+  }, "Graph references an unknown entity");
 const r42LightragUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -77,7 +85,7 @@ function traverseBoundedHops(
   }
 
   return {
-    reachedEntities: [...visited].sort(),
+    reachedEntities: Array.from(visited).sort(),
     aggregateWeight: Math.round(aggregateWeight * 1000) / 1000,
   };
 }
@@ -109,7 +117,7 @@ function createR42LightragPrismaRouteHandlers(deps: R42LightragPrismaDeps) {
         input.maxHops
       );
       const canonicalEdges = [...input.edges]
-        .map((edge) => `${edge.source}->${edge.target}:${edge.relation}:${edge.weight}`)
+        .map((edge) => JSON.stringify([edge.source, edge.target, edge.relation, edge.weight]))
         .sort();
       const canonicalSubgraph = JSON.stringify({
         tenantId: actor.tenantId,
@@ -126,7 +134,6 @@ function createR42LightragPrismaRouteHandlers(deps: R42LightragPrismaDeps) {
         .digest("hex");
       return {
         contractVersion: "contracts.rag.graph.http.v1",
-        queryText: input.queryText,
         seedEntityId: input.seedEntityId,
         maxHops: input.maxHops,
         indexedEntityCount: input.entities.length,
