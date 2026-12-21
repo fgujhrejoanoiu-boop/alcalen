@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/offline-first-responsive-pwa-push-alerts/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/offline-pwa/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F34",
   ["offline-first-responsive-pwa-push-alerts", primary],
   ["offline-pwa", alias],
@@ -23,5 +24,24 @@ verifyFeatureRoutes(
       { from: "reconcile", to: "ack" },
     ],
   },
-  { invalid: [[{ lastSyncedSeq: 37 }, 400]], excluded: ["https://push.alcalen.test"] }
+  { invalid: [[{ lastSyncedSeq: 37 }, 400]], excluded: ["https://push.alcalen.test"] },
+  {
+    "rejects a false acknowledgement and recalculates score at the inclusive boundary": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "SYNCED" }, 409);
+      const pending = await patch(row, { status: "CONFLICT_QUEUED", lighthousePwaScore: 94 });
+      expect(JSON.parse(pending.payloadJson).slaCompliant).toBe(false);
+      const passing = await patch(pending, { lighthousePwaScore: 95 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+    },
+    "permits an acknowledgement where no operations conflict": async ({ create, patch }) => {
+      const row = await create({
+        pendingMutations: [{ opId: "m-41", entityId: "note-1", seq: 41, action: "upsert" }],
+      });
+      expect((await patch(row, { status: "SYNCED" })).status).toBe("SYNCED");
+    },
+  }
 );

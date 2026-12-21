@@ -212,7 +212,26 @@ function buildOfflinePwaPayload(
 }
 
 function createOfflinePwaPrismaRouteHandlers(deps: OfflinePwaPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (params.status === "SYNCED" && JSON.parse(row.payloadJson).reconciliation?.hasConflicts !== false)
+        return conflict;
+      const score = params.payload.lighthousePwaScore;
+      if (typeof score === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: score >= SLA_TARGET_LIGHTHOUSE_SCORE },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F34",
     deps.prisma.alcalenMobileSyncCursorF34,
     deps.prisma.alcalenUsageLedger

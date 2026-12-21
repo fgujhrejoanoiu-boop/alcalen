@@ -333,7 +333,7 @@ describe("R18-F34 Offline-First Responsive PWA & Push Alerts Prisma Route Suite"
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "SYNCED",
+          status: "CONFLICT_QUEUED",
           lighthousePwaScore: 99,
         }),
       })
