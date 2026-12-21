@@ -203,7 +203,8 @@ describe("roundRobinReassignment test", () => {
       userId: newHost.id,
     });
 
-    expectSuccessfulRoundRobinReschedulingEmails({
+    await expectSuccessfulRoundRobinReschedulingEmails({
+      previousHostNotice: "event_request_reassigned",
       prevOrganizer: originalHost,
       newOrganizer: newHost,
       emails,

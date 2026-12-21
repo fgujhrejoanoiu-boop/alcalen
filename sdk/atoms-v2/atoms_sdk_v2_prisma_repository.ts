@@ -2,9 +2,10 @@ import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch9PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
-import type {
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
+import {
+  isHttpsSafeUrl,
+  type TenantCircuitBreaker,
+  type TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
@@ -27,10 +28,18 @@ const atomsSdkV2CreateSchema = z.object({
   allowedOrigin: z
     .string()
     .url()
-    .refine((value) => value.startsWith("https://"), {
+    .refine((value) => isHttpsSafeUrl(value) && new URL(value).origin === value && !value.includes("*"), {
       message: "allowedOrigin must use https://",
     }),
-  themeTokens: z.record(z.string(), z.string()),
+  themeTokens: z
+    .record(
+      z.string().regex(/^--[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+      z
+        .string()
+        .trim()
+        .regex(/^[a-zA-Z0-9 #%.,_-]{1,128}$/)
+    )
+    .refine((t) => Object.keys(t).length <= 128, "Too many theme tokens"),
   gzippedBytes: z.number().int().min(1).default(18400),
   clsScore: z.number().min(0).default(0),
   idempotencyKey: z.string().min(4).optional(),
