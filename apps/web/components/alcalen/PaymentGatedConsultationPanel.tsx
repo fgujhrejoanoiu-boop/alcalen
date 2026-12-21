@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import type {
@@ -8,6 +7,7 @@ import type {
   PaymentGatedState,
 } from "../../../../core/payment-gated/payment_gated_consultations_no_show_schema";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, type TeamScope } from "./BookingWorkspace";
 
 const PAYMENT_GATED_ENDPOINT = "/api/v2/alcalen/payment-gated-consultations-no-show";
 
@@ -510,6 +510,60 @@ function PaymentGatedConsultationPanel(props: PaymentGatedConsultationPanelProps
   );
 }
 
+function PaymentGatedConsultationPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "payment-gated",
+        title: "Consultation quotes",
+        description:
+          "Verify a team booking against its Stripe payment intent and calculate the no-show fee. Saving a quote never charges a card.",
+        submit: "Verify quote",
+        fields: (
+          <>
+            <InputField label="Booking UID" name="bookingUid" minLength={3} maxLength={128} />
+            <InputField
+              label="Stripe payment intent ID"
+              name="intent"
+              autoComplete="off"
+              pattern="pi_[a-zA-Z0-9_]{4,120}"
+            />
+            <InputField label="Amount in minor units" name="amount" type="number" min={100} max={99999999} />
+            <label>
+              Currency
+              <select required name="currency" className="block w-full">
+                {["USD", "EUR", "GBP", "INR"].map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <InputField label="No-show fee percentage" name="percent" type="number" min={0} max={100} />
+          </>
+        ),
+        payload(form) {
+          return {
+            bookingUid: field(form, "bookingUid"),
+            stripePaymentIntentId: field(form, "intent"),
+            amountCents: Number(field(form, "amount")),
+            currency: field(form, "currency"),
+            noShowFeePercent: Number(field(form, "percent")),
+          };
+        },
+        summary: (data) =>
+          String(data.bookingUid) +
+          " · " +
+          String(data.currency) +
+          " " +
+          (Number(data.noShowFeeCents) / 100).toFixed(2) +
+          " no-show fee",
+        removeLabel: "Remove quote",
+      }}
+    />
+  );
+}
 export {
   PAYMENT_GATED_ENDPOINT,
   PaymentGatedConsultationPanel,
@@ -519,3 +573,5 @@ export {
   reducePaymentGatedState,
 };
 export type { PaymentGatedConsultationPanelProps, PaymentGatedPanelAction, PaymentGatedPanelUiState };
+
+export { PaymentGatedConsultationPanelWorkspace };
