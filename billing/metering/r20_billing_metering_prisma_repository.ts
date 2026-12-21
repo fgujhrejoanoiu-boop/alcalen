@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch4PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -10,10 +11,12 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { measureLedger, windowSchema } from "./ledger";
 
 const billingMeteringCreateSchema = z.object({
   planTier: z.enum(["FREE", "PRO", "TEAM", "ENTERPRISE"]),
-  billingWindow: z.string().regex(/^\d{4}-\d{2}$/),
+  billingWindow: windowSchema,
+  source: z.enum(["preview", "ledger"]).default("preview"),
   meterName: z.string().min(2).max(128),
   includedUnits: z.number().int().min(0),
   consumedUnits: z.number().int().min(0),
@@ -35,6 +38,7 @@ type BillingMeteringCreateInput = z.infer<typeof billingMeteringCreateSchema>;
 type BillingMeteringUpdateInput = z.infer<typeof billingMeteringUpdateSchema>;
 
 interface BillingMeteringPrismaDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch4PrismaClient, "alcalenBillingEntitlementF20" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -52,7 +56,8 @@ function evaluateUsageEntitlement(input: BillingMeteringCreateInput): {
   entitlementState: "WITHIN_QUOTA" | "OVERAGE_BILLABLE" | "HARD_CAP_FREE";
 } {
   const overageUnits = Math.max(0, input.consumedUnits - input.includedUnits);
-  const overageCents = overageUnits * input.overageUnitPriceCents;
+  const overageCents = input.planTier === "FREE" ? 0 : overageUnits * input.overageUnitPriceCents;
+  if (!Number.isSafeInteger(overageCents)) throw new RangeError("Meter exceeds safe cents");
   let entitlementState: "WITHIN_QUOTA" | "OVERAGE_BILLABLE" | "HARD_CAP_FREE" = "WITHIN_QUOTA";
   if (overageUnits > 0) {
     if (input.planTier === "FREE") {
@@ -86,6 +91,15 @@ function createBillingMeteringPrismaRouteHandlers(deps: BillingMeteringPrismaDep
       input.billingNodes && input.billingEdges
         ? { nodes: input.billingNodes, edges: input.billingEdges }
         : null,
+    prepareCreate: async (input, actor, payload) => {
+      if (input.source !== "ledger") return { ...payload, source: "preview" };
+      const usage = await measureLedger(deps.transaction, actor, input.billingWindow, input.meterName);
+      const entitlement = evaluateUsageEntitlement({ ...input, ...usage });
+      const stripeEventIdempotencyKey = createHash("sha256")
+        .update(JSON.stringify([actor.tenantId, input.billingWindow, input.meterName, usage.consumedUnits]))
+        .digest("hex");
+      return { ...usage, ...entitlement, source: "ledger", stripeEventIdempotencyKey };
+    },
     computeDomainPayload: (input, actor, degraded) => {
       const usage = evaluateUsageEntitlement(input);
       const stripeEventIdempotencyKey = createHash("sha256")
