@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { prisma } from "@calcom/prisma";
 import { describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type {
   AlcalenStateModelDelegate,
   AlcalenStateRow,
@@ -109,11 +112,11 @@ function createRebacPrismaHarness() {
   return { model, usageLedger, rows, ledger };
 }
 
-function authHeaders(tenantId: string, roles: ("admin" | "operator" | "auditor")[]) {
+function authHeaders(userId: number, tenantId: string, roles: ("admin" | "operator" | "auditor")[]) {
   const nowSec = Math.floor(Date.now() / 1000);
   return {
     authorization: `Bearer ${issueAlcalenBearerToken(
-      { sub: "user-rebac", tenantId, roles, iat: nowSec, exp: nowSec + 300 },
+      { sub: "user-" + userId, tenantId, roles, iat: nowSec, exp: nowSec + 300 },
       SECRET
     )}`,
   };
@@ -135,7 +138,19 @@ describe("R18-F09 R22 Authzed ReBAC & Tenant Isolation — Live Prisma & Route S
       },
       signingSecret: SECRET,
     });
+    if (!runtimeEnv.DATABASE_URL || runtimeEnv.DATABASE_URL !== runtimeEnv.ALCALEN_TEST_DATABASE_URL)
+      throw Error("Disposable database required");
+    const org = await prisma.team.create({ data: { name: randomUUID(), isOrganization: true } });
+    const owner = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+    const subject = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+    await prisma.membership.createMany({
+      data: [
+        { teamId: org.id, userId: owner.id, role: "OWNER", accepted: true },
+        { teamId: org.id, userId: subject.id, role: "ADMIN", accepted: true },
+      ],
+    });
     const handlers = createR22RebacPrismaRouteHandlers({
+      transaction: prisma,
       prisma: { alcalenAuthF09State: model, alcalenUsageLedger: usageLedger },
       resolveAuth,
       signingSecret: SECRET,
@@ -143,13 +158,13 @@ describe("R18-F09 R22 Authzed ReBAC & Tenant Isolation — Live Prisma & Route S
       rateLimiter: new TenantTokenBucketLimiter(20, 5),
     });
 
-    const headers = authHeaders("org-42", ["admin"]);
+    const headers = authHeaders(owner.id, "team-" + org.id, ["admin"]);
     const payload = {
       subjectType: "user",
-      subjectId: "usr-77",
+      subjectId: "usr-" + subject.id,
       relation: "admin",
       objectType: "organization",
-      objectId: "org-42",
+      objectId: "org-" + org.id,
     };
 
     const res1 = await handlers.POST(

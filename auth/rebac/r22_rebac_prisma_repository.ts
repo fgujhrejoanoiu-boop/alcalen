@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch2PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -10,10 +11,11 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { validateGrant } from "./authority";
 
 const r22RebacCreateSchema = z.object({
   subjectType: z.enum(["user", "service_account", "team"]),
-  subjectId: z.string().min(2),
+  subjectId: z.string().min(2).max(128),
   relation: z.enum(["owner", "admin", "editor", "viewer", "auditor"]),
   objectType: z.enum(["organization", "team", "event_type", "booking", "clinical_slot"]),
   objectId: z.string().min(2),
@@ -23,18 +25,20 @@ const r22RebacCreateSchema = z.object({
   hierarchyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
 });
 
-const r22RebacUpdateSchema = z.object({
-  id: z.string().min(1),
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  relation: z.enum(["owner", "admin", "editor", "viewer", "auditor"]).optional(),
-});
+const r22RebacUpdateSchema = z
+  .object({
+    id: z.string().min(1),
+    expectedVersion: z.number().int().min(1),
+    status: z.literal("REVOKED"),
+  })
+  .strict();
 
 type R22RebacCreateInput = z.infer<typeof r22RebacCreateSchema>;
 type R22RebacUpdateInput = z.infer<typeof r22RebacUpdateSchema>;
 type RebacRelation = R22RebacCreateInput["relation"];
 
 interface R22RebacPrismaDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch2PrismaClient, "alcalenAuthF09State" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -85,6 +89,11 @@ function createR22RebacPrismaRouteHandlers(deps: R22RebacPrismaDeps) {
       input.hierarchyNodes && input.hierarchyEdges
         ? { nodes: input.hierarchyNodes, edges: input.hierarchyEdges }
         : null,
+    prepareCreate: async (input, actor, payload) => {
+      if (!deps.transaction) throw Error("Relationship mutations require a transaction");
+      const consistencyToken = await validateGrant(deps.transaction, actor, input, deps.signingSecret);
+      return { ...payload, consistencyToken };
+    },
     computeDomainPayload: (input, actor, degraded) => {
       const tupleString = `${actor.tenantId}:${input.objectType}:${input.objectId}#${input.relation}@${input.subjectType}:${input.subjectId}`;
       const zedTokenProof = createHmac("sha256", deps.signingSecret)
@@ -96,7 +105,7 @@ function createR22RebacPrismaRouteHandlers(deps: R22RebacPrismaDeps) {
         relation: input.relation,
         grantedRelations: Array.from(RELATION_PERMISSION_MATRIX[input.relation]),
         zedTokenProof,
-        consistencyToken: input.consistencyToken ?? zedTokenProof.slice(0, 16),
+
         degradedFallback: degraded,
       };
     },

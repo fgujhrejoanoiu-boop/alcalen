@@ -1,0 +1,88 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { prisma } from "@calcom/prisma";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
+import * as primary from "../../apps/web/app/api/v2/alcalen/r22-authzed-rebac-tenant-isolation/route";
+import * as alias from "../../apps/web/app/api/v2/alcalen/rebac/route";
+
+const secret = randomBytes(32).toString("hex");
+const url = "https://calendar.example.invalid/api/v2/alcalen/";
+async function setup() {
+  const user = () => prisma.user.create({ data: { email: randomUUID() + "@example.invalid" } });
+  const admin = await user(),
+    subject = await user();
+  const team = await prisma.team.create({ data: { name: randomUUID() } });
+  const member = await prisma.membership.create({
+    data: { teamId: team.id, userId: admin.id, accepted: true, role: "ADMIN" },
+  });
+  await prisma.membership.create({
+    data: { teamId: team.id, userId: subject.id, accepted: true, role: "MEMBER" },
+  });
+  const tenantId = "team-" + team.id;
+  const authorization =
+    "Bearer " + issueAlcalenBearerToken({ sub: "user-" + admin.id, tenantId, roles: ["admin"] }, secret);
+  const input = {
+    subjectId: "usr-" + subject.id,
+    subjectType: "user",
+    objectId: tenantId,
+    objectType: "team",
+    relation: "viewer",
+  };
+  function call(
+    route: typeof primary,
+    method: "POST" | "GET" | "DELETE" | "PATCH",
+    data?: unknown,
+    key: string = randomUUID(),
+    query = ""
+  ) {
+    return route[method](
+      new Request(url + (route === primary ? "r22-authzed-rebac-tenant-isolation" : "rebac") + query, {
+        method,
+        headers: { authorization, "idempotency-key": key, "content-type": "application/json" },
+        body: JSON.stringify(data),
+      })
+    );
+  }
+  return { input, member, tenantId, call };
+}
+beforeAll(() => {
+  if (!runtimeEnv.DATABASE_URL || runtimeEnv.DATABASE_URL !== runtimeEnv.ALCALEN_TEST_DATABASE_URL)
+    throw Error("Disposable database required");
+  vi.stubEnv("ALCALEN_SIGNING_SECRET", secret);
+});
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await prisma.$disconnect();
+});
+it("denies unsigned, cross-team, overprivileged, and stale writes without a receipt", async () => {
+  const { input, tenantId, call } = await setup();
+  expect((await primary.GET(new Request(url))).status).toBe(401);
+  expect((await call(primary, "POST", { ...input, objectId: "team-99999999" })).status).toBe(403);
+  expect((await call(alias, "POST", { ...input, relation: "owner" })).status).toBe(403);
+  expect((await call(primary, "POST", { ...input, consistencyToken: "stale" })).status).toBe(409);
+  expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId } })).toBe(0);
+});
+it("serializes grants across routes and rejects stale versions", async () => {
+  const { call, input, tenantId } = await setup();
+  const key = randomUUID();
+  const responses = await Promise.all([call(primary, "POST", input, key), call(alias, "POST", input, key)]);
+  expect(responses.map((r) => r.status).sort()).toEqual([200, 201]);
+  const { id, version } = (await responses[0].json()).data;
+  const update = { id, status: "REVOKED", expectedVersion: version };
+  const writes = await Promise.all([call(alias, "PATCH", update), call(primary, "PATCH", update)]);
+  expect(writes.map((x) => x.status).sort()).toEqual([200, 409]);
+  expect((await call(primary, "DELETE", undefined, key, "?id=" + id + "&expectedVersion=1")).status).toBe(
+    409
+  );
+  expect((await call(alias, "DELETE", undefined, key, "?id=" + id + "&expectedVersion=2")).status).toBe(200);
+  expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(3);
+});
+it("rechecks membership even with an unexpired signed token and existing receipt", async () => {
+  const { input, call, member } = await setup();
+  const key = randomUUID();
+  expect((await call(alias, "POST", input, key)).status).toBe(201);
+  await prisma.membership.update({ where: { id: member.id }, data: { accepted: false } });
+  expect((await call(primary, "GET")).status).toBe(403);
+  expect((await call(alias, "POST", input, key)).status).toBe(403);
+});
