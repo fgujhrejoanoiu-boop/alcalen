@@ -194,12 +194,14 @@ describe("R18-F23 R37 Embedded Analytics & Executive Dashboards Prisma Route Sui
     expect(res.status).toBe(201);
     const created = (await res.json()) as { data: { id: string; payloadJson: string } };
     const payload = JSON.parse(created.data.payloadJson) as {
-      embedJwt: string;
+      embedJwt?: string;
+      embedTokenFingerprint: string;
       slaCompliant: boolean;
       embedTokenIssued: boolean;
     };
     expect(payload.embedTokenIssued).toBe(true);
-    expect(payload.embedJwt.split(".").length).toBe(3);
+    expect(payload.embedJwt).toBeUndefined();
+    expect(payload.embedTokenFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(payload.slaCompliant).toBe(true);
 
     const conflict = await handlers.PATCH(

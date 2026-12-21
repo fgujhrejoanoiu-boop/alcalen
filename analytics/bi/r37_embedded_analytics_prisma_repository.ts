@@ -14,7 +14,7 @@ import {
 const r37EmbeddedAnalyticsCreateSchema = z.object({
   dashboardId: z.string().min(2).max(128),
   embedTtlSeconds: z.number().int().min(60).max(900).default(300),
-  rlsFilters: z.record(z.string(), z.string()).default({}),
+  rlsFilters: z.record(z.enum(["region", "team"]), z.string().trim().min(1).max(128)).default({}),
   renderLatencyMs: z.number().min(0).max(10000).default(120),
   idempotencyKey: z.string().min(4).optional(),
   queryNodes: z.array(z.string()).optional(),
@@ -25,7 +25,7 @@ const r37EmbeddedAnalyticsUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PAUSED", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  embedTtlSeconds: z.number().int().min(60).max(900).optional(),
+  embedTtlSeconds: z.never().optional(),
 });
 
 type R37EmbeddedAnalyticsCreateInput = z.infer<typeof r37EmbeddedAnalyticsCreateSchema>;
@@ -49,6 +49,8 @@ function mintShortLivedEmbedJwt(
     sub: string;
     tenantId: string;
     dashboardId: string;
+    rlsPredicateDigest: string;
+    aud: "r37";
     iat: number;
     exp: number;
   },
@@ -83,9 +85,21 @@ function createR37EmbeddedAnalyticsPrismaRouteHandlers(deps: R37EmbeddedAnalytic
     computeDomainPayload: (input, actor, degraded) => {
       const iat = Math.floor(Date.now() / 1000);
       const exp = iat + input.embedTtlSeconds;
+      const rlsPredicateDigest = createHmac("sha256", deps.signingSecret)
+        .update(
+          JSON.stringify([
+            actor.tenantId,
+            actor.actorId,
+            input.dashboardId,
+            Object.entries(input.rlsFilters).sort(([a], [b]) => a.localeCompare(b)),
+          ])
+        )
+        .digest("hex");
       const embedJwt = mintShortLivedEmbedJwt(
         {
           iss: "alcalen-bi-r37",
+          aud: "r37",
+          rlsPredicateDigest,
           sub: actor.actorId,
           tenantId: actor.tenantId,
           dashboardId: input.dashboardId,
@@ -94,16 +108,12 @@ function createR37EmbeddedAnalyticsPrismaRouteHandlers(deps: R37EmbeddedAnalytic
         },
         deps.signingSecret
       );
-      const rlsPredicateDigest = createHash("sha256")
-        .update(`${actor.tenantId}:${JSON.stringify(input.rlsFilters)}`)
-        .digest("hex");
       return {
         contractVersion: "contracts.bi.embed.jwt.v1",
         dashboardId: input.dashboardId,
         embedTtlSeconds: input.embedTtlSeconds,
         embedTokenIssued: true,
         embedTokenFingerprint: createHash("sha256").update(embedJwt).digest("hex"),
-        embedJwt,
         rlsPredicateDigest,
         renderLatencyMs: input.renderLatencyMs,
         slaTargetP95Ms: 250,
