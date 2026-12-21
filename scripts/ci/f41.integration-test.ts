@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/instant-concierge/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/instant-form-to-meet-concierge/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F41",
   ["instant-concierge", primary],
   ["instant-form-to-meet-concierge", alias],
@@ -26,5 +27,25 @@ verifyFeatureRoutes(
       [{ leadEmailDomain: "person@domain.example" }, 400],
       [{ assignedOwnerId: "  " }, 400],
     ],
+  },
+  {
+    "withdrawal removes assignment and prevents an edit from restoring consent": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "BOOKED" }, 400);
+      const next = await patch(row, { routeToSlotMs: 250 });
+      expect(JSON.parse(next.payloadJson).slaCompliant).toBe(false);
+      const stopped = await patch(next, { gdprConsentGranted: false });
+      expect(JSON.parse(stopped.payloadJson)).toMatchObject({
+        assignedOwnerId: null,
+        leadEmailDomain: null,
+        conciergeRoutingDigest: null,
+        routingOutcome: "GDPR_BLOCKED",
+      });
+      await patch(stopped, { gdprConsentGranted: true }, 400);
+      await patch(stopped, { status: "ACTIVE" }, 409);
+    },
   }
 );

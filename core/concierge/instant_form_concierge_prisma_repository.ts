@@ -42,7 +42,8 @@ const instantFormConciergeCreateSchema = z.object({
 const instantFormConciergeUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: instantFormConciergeStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "SPAM_BLOCKED", "DEGRADED_FALLBACK"]).optional(),
+  gdprConsentGranted: z.literal(false).optional(),
   routeToSlotMs: z.number().min(0).optional(),
 });
 
@@ -187,7 +188,41 @@ function buildInstantFormConciergePayload(
 }
 
 function createInstantFormConciergePrismaRouteHandlers(deps: InstantFormConciergePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(row.payloadJson);
+      if (prior.gdprConsentGranted === false || row.status === "SPAM_BLOCKED") return conflict;
+      const withdrawn = params.payload.gdprConsentGranted === false;
+      if (withdrawn || params.status === "SPAM_BLOCKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            gdprConsentGranted: false,
+            leadEmailDomain: null,
+            assignedOwnerId: null,
+            conciergeRoutingDigest: null,
+            routingOutcome: withdrawn ? "GDPR_BLOCKED" : "SPAM_BLOCKED",
+            slaCompliant: false,
+          },
+        });
+      if (!Object.keys(params.payload).length) return super.updateWithOptimisticLock(params);
+      const input = instantFormConciergeCreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!input.success) return conflict;
+      const payload = buildInstantFormConciergePayload(
+        input.data,
+        params.tenantId,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     FEATURE_ID,
     deps.prisma.alcalenInstantFormConciergeF41,
     deps.prisma.alcalenUsageLedger

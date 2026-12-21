@@ -327,7 +327,7 @@ describe("R18-F41 Instant Form-to-Meet Concierge Prisma Route Suite", () => {
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "BOOKED",
+          status: "ACTIVE",
           routeToSlotMs: 162,
         }),
       })
