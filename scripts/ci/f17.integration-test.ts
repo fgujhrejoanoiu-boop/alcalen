@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/postgres-object-store-partitioning-backup/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/storage-partitioning/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F17",
   ["postgres-object-store-partitioning-backup", primary],
   ["storage-partitioning", alias],
@@ -26,5 +27,20 @@ verifyFeatureRoutes(
       [{ retentionDays: 6 }, 400],
       [{ retentionDays: 3651 }, 400],
     ],
+  },
+  {
+    "prevents restore forgery and retention changes while tracking latency at its strict boundary": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "RESTORING" }, 400);
+      await patch(row, { retentionDays: 1 }, 400);
+      const fast = await patch(row, { p95ReadLatencyMs: 89 });
+      expect(JSON.parse(fast.payloadJson).slaReadP95Compliant).toBe(true);
+      const slow = await patch(fast, { p95ReadLatencyMs: 90, status: "ARCHIVED" });
+      expect(JSON.parse(slow.payloadJson).slaReadP95Compliant).toBe(false);
+      await patch(slow, { p95ReadLatencyMs: 10 }, 409);
+    },
   }
 );

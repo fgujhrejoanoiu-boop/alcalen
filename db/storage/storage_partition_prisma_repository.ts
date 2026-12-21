@@ -35,7 +35,7 @@ const storagePartitionCreateSchema = z.object({
 const storagePartitionUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "ARCHIVED", "RESTORING", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "ARCHIVED", "DEGRADED_FALLBACK"]).optional(),
   retentionDays: z.never().optional(),
   p95ReadLatencyMs: z.number().nonnegative().optional(),
 });
@@ -98,7 +98,25 @@ function evaluateRetentionPolicy(retentionDays: number): {
 }
 
 function createStoragePartitionPrismaRouteHandlers(deps: StoragePartitionPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ARCHIVED") return conflict;
+      const latency = params.payload.p95ReadLatencyMs;
+      if (typeof latency === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaReadP95Compliant: latency < SLA_READ_P95_BUDGET_MS },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F17",
     deps.prisma.alcalenStoragePartitionCatalogF17,
     deps.prisma.alcalenUsageLedger
