@@ -20,17 +20,34 @@ const SLA_TARGET_TTFB_MS = 80;
 const geoDnsPolicySchema = z.enum(["latency", "geoproximity", "failover"]);
 const multiRegionStatusSchema = z.enum(["ACTIVE", "FAILOVER", "DRAINING", "DEGRADED_FALLBACK"]);
 
-const multiRegionCreateSchema = z.object({
-  homeRegion: z.string().min(2),
-  replicaRegions: z.array(z.string().min(2)).min(1).max(8),
-  geoDnsPolicy: geoDnsPolicySchema,
-  replicationLagMs: z.number().min(0).default(18),
-  edgeToRegionTtfbMs: z.number().min(0).default(42),
-  idempotencyKey: z.string().min(4).optional(),
-  topologyNodes: z.array(z.string()).optional(),
-  topologyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const multiRegionCreateSchema = z
+  .object({
+    homeRegion: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
+    replicaRegions: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
+      )
+      .min(1)
+      .max(8),
+    geoDnsPolicy: geoDnsPolicySchema,
+    replicationLagMs: z.number().min(0).default(18),
+    edgeToRegionTtfbMs: z.number().min(0).default(42),
+    idempotencyKey: z.string().min(4).optional(),
+    topologyNodes: z.array(z.string()).optional(),
+    topologyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) => new Set([v.homeRegion, ...v.replicaRegions]).size === v.replicaRegions.length + 1,
+    "All replicas must be distinct from the primary"
+  );
 const multiRegionUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -83,7 +100,7 @@ function sha256Hex(value: string): string {
 
 function computeShardRoutingTable(params: ShardRoutingTableInput): ShardRoutingTable {
   const normalizedHome = params.homeRegion.trim().toLowerCase();
-  const sortedReplicas = [...new Set(params.replicaRegions.map((r) => r.trim().toLowerCase()))]
+  const sortedReplicas = Array.from(new Set(params.replicaRegions.map((r) => r.trim().toLowerCase())))
     .filter((r) => r !== normalizedHome)
     .sort();
   const canonical = [
