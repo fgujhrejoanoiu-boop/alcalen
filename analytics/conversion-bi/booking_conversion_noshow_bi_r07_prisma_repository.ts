@@ -132,11 +132,11 @@ function createConversionNoShowBiPrismaRouteHandlers(deps: ConversionNoShowBiPri
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
-      if (params.payload.queryLatencyMs === undefined) return super.updateWithOptimisticLock(params);
       const current = await this.findActiveById(params.tenantId, params.id);
       if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
-      if (current.version !== params.expectedVersion)
+      if (current.version !== params.expectedVersion || current.status === "ARCHIVED")
         return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.payload.queryLatencyMs === undefined) return super.updateWithOptimisticLock(params);
       const prior = JSON.parse(current.payloadJson);
       const parsed = conversionNoShowBiCreateSchema.parse({ ...prior, ...params.payload });
       const payload = buildConversionNoShowBiPayload(
