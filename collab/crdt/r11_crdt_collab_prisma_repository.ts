@@ -13,9 +13,33 @@ import {
 
 const r11CrdtCollabCreateSchema = z.object({
   roomId: z.string().min(2).max(128),
-  localStateVector: z.record(z.string(), z.number().int().min(0)),
-  remoteStateVector: z.record(z.string(), z.number().int().min(0)),
-  activeEditors: z.array(z.string().min(1)).min(1).max(25),
+  localStateVector: z
+    .record(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .refine((k) => !Object.getOwnPropertyDescriptor(Object.prototype, k)),
+      z.number().int().min(0).max(4294967295)
+    )
+    .refine((v) => Object.keys(v).length <= 2048, "Vector too large"),
+  remoteStateVector: z
+    .record(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .refine((k) => !Object.getOwnPropertyDescriptor(Object.prototype, k)),
+      z.number().int().min(0).max(4294967295)
+    )
+    .refine((v) => Object.keys(v).length <= 2048, "Vector too large"),
+  activeEditors: z
+    .array(z.string().trim().min(1))
+    .min(1)
+    .max(25)
+    .refine((v) => new Set(v).size === v.length, "Duplicate editor"),
   propagationLatencyMs: z.number().min(0).max(5000).default(18),
   idempotencyKey: z.string().min(4).optional(),
   syncNodes: z.array(z.string()).optional(),
@@ -51,9 +75,9 @@ function mergeStateVectors(
   const mergedVector: Record<string, number> = {};
   const allKeys = new Set([...Object.keys(localVec), ...Object.keys(remoteVec)]);
   let deltaOperations = 0;
-  for (const key of allKeys) {
-    const l = localVec[key] ?? 0;
-    const r = remoteVec[key] ?? 0;
+  for (const key of Array.from(allKeys).sort()) {
+    const l = Object.getOwnPropertyDescriptor(localVec, key)?.value ?? 0;
+    const r = Object.getOwnPropertyDescriptor(remoteVec, key)?.value ?? 0;
     mergedVector[key] = Math.max(l, r);
     deltaOperations += Math.abs(l - r);
   }
