@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import type {
@@ -7,6 +6,14 @@ import type {
   MultiHostPanelState,
 } from "../../../../core/multi-host/multi_host_collective_panel_booking_schema";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import {
+  BookingWorkspace,
+  field,
+  hostIds,
+  InputField,
+  optionalBooking,
+  type TeamScope,
+} from "./BookingWorkspace";
 
 const MULTI_HOST_PANEL_ENDPOINT = "/api/v2/alcalen/multi-host-collective-panel-booking";
 
@@ -507,6 +514,45 @@ function MultiHostPanelBookingPanel(props: MultiHostPanelBookingPanelProps): Rea
   );
 }
 
+function MultiHostPanelBookingPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "multi-host",
+        title: "Panel availability",
+        description:
+          "Check a quorum or place a short hold on all participating hosts. Invitations require confirmed availability.",
+        submit: "Evaluate panel",
+        fields: (
+          <>
+            <InputField label="Panel name" name="panel" minLength={2} maxLength={120} />
+            <InputField label="Host IDs, comma-separated" name="hosts" />
+            <InputField label="Required hosts" name="quorum" type="number" min={1} max={50} />
+            <InputField label="Booking UID" name="bookingUid" maxLength={128} required={false} />
+          </>
+        ),
+        payload(form) {
+          const ids = hostIds(form, 2);
+          const required = Number(field(form, "quorum"));
+          if (required > ids.length) throw Error("Quorum cannot exceed the host count.");
+          return {
+            ...optionalBooking(form),
+            panelName: field(form, "panel"),
+            hostIds: ids,
+            quorumRequired: required,
+          };
+        },
+        summary: (data) =>
+          String(data.panelName) +
+          " · " +
+          (data.quorumSatisfied ? "Quorum met" : "Insufficient hosts") +
+          (data.reservation === "held" ? " · Hold expires " + String(data.holdExpiresAt) : " · Preview"),
+        removeLabel: "Remove or release",
+      }}
+    />
+  );
+}
 export {
   MULTI_HOST_PANEL_ENDPOINT,
   MultiHostPanelBookingPanel,
@@ -516,3 +562,5 @@ export {
   reduceMultiHostState,
 };
 export type { MultiHostPanelAction, MultiHostPanelBookingPanelProps, MultiHostPanelUiState };
+
+export { MultiHostPanelBookingPanelWorkspace };
