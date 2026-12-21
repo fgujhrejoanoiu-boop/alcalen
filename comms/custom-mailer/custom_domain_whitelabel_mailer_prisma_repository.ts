@@ -12,20 +12,31 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const customDomainMailerCreateSchema = z.object({
-  bookingDomain: z.string().min(4),
-  senderEmail: z.string().email(),
-  dkimSelector: z.string().min(2).default("alcalen1"),
-  spfVerified: z.boolean(),
-  dkimVerified: z.boolean(),
-  dmarcPolicy: z.enum(["none", "quarantine", "reject"]).default("reject"),
-  tlsCertificateStatus: z.enum(["PROVISIONING", "ISSUED", "EXPIRED"]).default("ISSUED"),
-  smtpApiKeySecret: z.string().min(8).optional(),
-  idempotencyKey: z.string().min(4).optional(),
-  dnsNodes: z.array(z.string()).optional(),
-  dnsEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const customDomainMailerCreateSchema = z
+  .object({
+    bookingDomain: z
+      .string()
+      .toLowerCase()
+      .max(253)
+      .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
+    senderEmail: z.string().email(),
+    dkimSelector: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{2,63}$/)
+      .default("alcalen1"),
+    spfVerified: z.boolean(),
+    dkimVerified: z.boolean(),
+    dmarcPolicy: z.enum(["none", "quarantine", "reject"]).default("reject"),
+    tlsCertificateStatus: z.enum(["PROVISIONING", "ISSUED", "EXPIRED"]).default("PROVISIONING"),
+    smtpApiKeySecret: z.string().min(8).optional(),
+    idempotencyKey: z.string().min(4).optional(),
+    dnsNodes: z.array(z.string()).optional(),
+    dnsEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const host = v.senderEmail.split("@").at(-1)?.toLowerCase();
+    return !!host && host.includes(".") && (v.bookingDomain === host || v.bookingDomain.endsWith("." + host));
+  }, "Unrelated sender domain");
 const customDomainMailerUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
