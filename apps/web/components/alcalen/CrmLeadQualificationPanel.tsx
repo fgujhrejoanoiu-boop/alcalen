@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import type {
@@ -9,6 +8,7 @@ import type {
   LeadQualificationStatus,
 } from "../../../../core/crm-synced/crm_synced_instant_lead_qualification_schema";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, optionalBooking, type TeamScope } from "./BookingWorkspace";
 
 const CRM_LEAD_QUALIFICATION_ENDPOINT = "/api/v2/alcalen/crm-synced-instant-lead-qualification";
 
@@ -497,6 +497,62 @@ function CrmLeadQualificationPanel(props: CrmLeadQualificationPanelProps): React
   );
 }
 
+function CrmLeadQualificationPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "crm-synced",
+        title: "Lead qualification",
+        description:
+          "Preview the qualification tier or attach a booking and recorded consent for a live HubSpot owner lookup.",
+        submit: "Check lead",
+        fields: (
+          <>
+            <InputField label="Business email" name="email" type="email" maxLength={254} />
+            <InputField label="Annual contract value in USD" name="value" type="number" min={0} step="0.01" />
+            <InputField label="Booking UID" name="bookingUid" maxLength={128} required={false} />
+            <InputField
+              label="Consent policy version"
+              name="consentVersion"
+              required={false}
+              maxLength={64}
+            />
+            <label>
+              <input name="consent" type="checkbox" /> The contact consented to an owner lookup
+            </label>
+          </>
+        ),
+        payload(form) {
+          const booking = optionalBooking(form);
+          const policy = String(form.get("consentVersion") ?? "").trim();
+          const consent = form.has("consent");
+          if ((booking.bookingUid || consent) && (!policy || !consent))
+            throw Error("Confirm consent and enter its policy version before a live lookup.");
+          const leadEmail = field(form, "email");
+          return {
+            ...booking,
+            leadEmail,
+            companyDomain: leadEmail.slice(leadEmail.lastIndexOf("@") + 1).toLowerCase(),
+            annualContractValueUsd: Number(field(form, "value")),
+            crmProvider: "hubspot",
+            ...(consent ? { gdprConsentGranted: true, consentVersion: policy } : {}),
+          };
+        },
+        summary: (data) =>
+          String(data.companyDomain) +
+          " · " +
+          String(data.qualificationTier) +
+          " · " +
+          (data.ownerUserId ? "Owner " + String(data.ownerUserId) : String(data.decision)),
+        edit: (item) =>
+          item.status === "DISQUALIFIED"
+            ? null
+            : { label: "Withdraw consent", changes: { gdprConsentGranted: false } },
+      }}
+    />
+  );
+}
 export {
   CRM_LEAD_QUALIFICATION_ENDPOINT,
   CrmLeadQualificationPanel,
@@ -506,3 +562,5 @@ export {
   reduceCrmLeadState,
 };
 export type { CrmLeadPanelAction, CrmLeadPanelUiState, CrmLeadQualificationPanelProps };
+
+export { CrmLeadQualificationPanelWorkspace };
