@@ -13,5 +13,11 @@ verifyFeatureRoutes(
     includedUnits: 1000,
     consumedUnits: 1250,
     overageUnitPriceCents: 4,
+  },
+  {
+    invalid: [
+      [{ consumedUnits: -1 }, 400],
+      [{ meterName: "x" }, 400],
+    ],
   }
 );

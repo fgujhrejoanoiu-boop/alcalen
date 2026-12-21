@@ -21,7 +21,7 @@ import {
 
 class AlcalenDomainInvariantError extends Error {
   constructor(
-    readonly status: 400 | 403 | 409 | 422,
+    readonly status: 400 | 403 | 409 | 422 | 503,
     readonly code: string,
     message: string
   ) {
@@ -579,7 +579,7 @@ async function handleAlcalenPost<
         status: error.status,
         code: error.code,
         message: error.message,
-        retryable: false,
+        retryable: error.status === 503,
         degradedFallbackUsed: degraded,
         correlationId,
       });
