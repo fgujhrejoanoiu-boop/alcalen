@@ -5,6 +5,7 @@ on:
     branches:
       - cal-test-full
       - main
+      - prod/foundation-80pr
   push:
     branches:
       - cal-test-full
@@ -27,18 +28,18 @@ jobs:
       pull-requests: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -56,49 +57,64 @@ jobs:
   alcalen-verification-gate:
     name: Alcalen Verification Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: alcalen_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alcalen_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      HUSKY: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      TURBO_TELEMETRY_DISABLED: "1"
+      YARN_NM_MODE: hardlinks-local
+      NODE_OPTIONS: --max-old-space-size=5500
     needs:
       - alcalen-policy
     permissions:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
-      - name: Install verification toolchain
+      - name: Prepare an isolated database and install the locked workspaces
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          mkdir -p /tmp/alcalen-ci-tools
-          cat > /tmp/alcalen-ci-tools/package.json << 'EOF'
-          {
-            "name": "alcalen-ci-tools",
-            "private": true,
-            "type": "module",
-            "dependencies": {
-              "@biomejs/biome": "2.3.8",
-              "@types/node": "22.10.2",
-              "@types/react": "18.3.18",
-              "react": "18.3.1",
-              "typescript": "5.9.3",
-              "vitest": "2.1.8",
-              "zod": "3.25.76"
-            }
-          }
-          EOF
-          npm --prefix /tmp/alcalen-ci-tools install --no-audit --no-fund
+          db="postgresql://postgres@127.0.0.1:$PGPORT/alcalen_test"
+          for key in DATABASE_URL DATABASE_DIRECT_URL ALCALEN_TEST_DATABASE_URL; do
+            echo "$key=$db" >> "$GITHUB_ENV"
+          done
+          node .yarn/releases/yarn-4.12.0.cjs install --immutable --mode=skip-build
 
-      - name: Run Biome lint and format gate across all 34 Alcalen directories
+      - name: Check migration history and Prisma drift
+        run: |
+          node .yarn/releases/yarn-4.12.0.cjs prisma generate
+          node .yarn/releases/yarn-4.12.0.cjs workspace @calcom/prisma db-deploy
+          node .yarn/releases/yarn-4.12.0.cjs prisma migrate status
+          node .yarn/releases/yarn-4.12.0.cjs prisma migrate diff --from-schema-datasource schema.prisma --to-schema-datamodel schema.prisma --exit-code
+
+      - name: Lint, typecheck and test Alcalen with the repository toolchain
         run: |
           ALL_DIRS=(
             scripts/ci
@@ -117,143 +133,8 @@ jobs:
           for d in "${ALL_DIRS[@]}"; do
             [ -e "$d" ] && EXISTING_DIRS+=("$d")
           done
-          /tmp/alcalen-ci-tools/node_modules/.bin/biome check \
-            --error-on-warnings \
-            --diagnostic-level=warn \
-            "${EXISTING_DIRS[@]}"
-
-      - name: Run strict TypeScript check across all Alcalen sources
-        run: |
-          node --input-type=module - << 'EOF'
-          import fs from "node:fs";
-          import path from "node:path";
-
-          const repoRoot = process.cwd();
-          const tools = "/tmp/alcalen-ci-tools/node_modules";
-          const dirs = [
-            "scripts/ci",
-            "apps/api/v2/src/modules/alcalen",
-            "apps/web/components/alcalen",
-            "apps/web/app/api/v2/alcalen",
-            "apps/web/app/(use-page-wrapper)/alcalen",
-            "apps/web/src/shell",
-            "apps/desktop/src/delta_sync_worker",
-            "packages/platform-adapter/src/p1_bridge",
-            "agents", "ai", "analytics", "api", "auth", "billing", "ci", "collab",
-            "comms", "core", "db", "deploy", "enterprise", "export", "flags",
-            "infra", "ingest", "integrations", "media", "mobile", "plugins",
-            "sdk", "search", "security", "specs", "telemetry", "tests/ci-suite",
-            "ux", "voice"
-          ];
-          const files = [];
-          function walk(dir) {
-            if (!fs.existsSync(dir)) return;
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-              const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) {
-                if (entry.name === "nestjs") continue;
-                walk(full);
-              } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
-                files.push(full);
-              }
-            }
-          }
-          for (const d of dirs) walk(path.join(repoRoot, d));
-          files.sort();
-          const tsconfig = {
-            compilerOptions: {
-              noEmit: true,
-              strict: true,
-              skipLibCheck: true,
-              target: "ES2022",
-              module: "ESNext",
-              moduleResolution: "bundler",
-              jsx: "react-jsx",
-              esModuleInterop: true,
-              typeRoots: [path.join(tools, "@types")],
-              paths: {
-                zod: [path.join(tools, "zod")],
-                vitest: [path.join(tools, "vitest")],
-                react: [path.join(tools, "@types/react")],
-                "react/*": [path.join(tools, "@types/react/*")],
-                "react/jsx-runtime": [path.join(tools, "@types/react/jsx-runtime")]
-              }
-            },
-            files
-          };
-          fs.writeFileSync("/tmp/alcalen-ci-tools/tsconfig.ci.json", JSON.stringify(tsconfig, null, 2));
-          console.log(`Generated tsconfig.ci.json with ${files.length} files`);
-          EOF
-          /tmp/alcalen-ci-tools/node_modules/.bin/tsc -p /tmp/alcalen-ci-tools/tsconfig.ci.json
-
-      - name: Run full Vitest verification suite with JSON report
-        run: |
-          cat > /tmp/alcalen-ci-tools/vitest.ci.config.mjs << 'EOF'
-          import path from "node:path";
-          import { defineConfig } from "/tmp/alcalen-ci-tools/node_modules/vitest/dist/config.js";
-
-          const toolsDir = "/tmp/alcalen-ci-tools/node_modules";
-
-          export default defineConfig({
-            resolve: {
-              alias: {
-                zod: path.join(toolsDir, "zod"),
-                react: path.join(toolsDir, "react"),
-                "react/jsx-runtime": path.join(toolsDir, "react/jsx-runtime.js"),
-                "react/jsx-dev-runtime": path.join(toolsDir, "react/jsx-dev-runtime.js"),
-                vitest: path.join(toolsDir, "vitest"),
-              },
-            },
-            test: {
-              environment: "node",
-              include: [
-                "apps/api/v2/src/modules/alcalen/**/*.test.ts",
-                "apps/web/components/alcalen/**/*.test.ts",
-                "apps/web/components/alcalen/**/*.test.tsx",
-                "apps/web/app/api/v2/alcalen/**/*.test.ts",
-                "apps/web/src/shell/**/*.test.ts",
-                "apps/desktop/src/delta_sync_worker/**/*.test.ts",
-                "packages/platform-adapter/src/p1_bridge/**/*.test.ts",
-                "agents/**/*.test.ts",
-                "ai/**/*.test.ts",
-                "analytics/**/*.test.ts",
-                "api/**/*.test.ts",
-                "auth/**/*.test.ts",
-                "billing/**/*.test.ts",
-                "ci/**/*.test.ts",
-                "collab/**/*.test.ts",
-                "comms/**/*.test.ts",
-                "core/**/*.test.ts",
-                "db/**/*.test.ts",
-                "deploy/**/*.test.ts",
-                "enterprise/**/*.test.ts",
-                "export/**/*.test.ts",
-                "flags/**/*.test.ts",
-                "infra/**/*.test.ts",
-                "ingest/**/*.test.ts",
-                "integrations/**/*.test.ts",
-                "media/**/*.test.ts",
-                "mobile/**/*.test.ts",
-                "plugins/**/*.test.ts",
-                "sdk/**/*.test.ts",
-                "search/**/*.test.ts",
-                "security/**/*.test.ts",
-                "specs/**/*.test.ts",
-                "telemetry/**/*.test.ts",
-                "tests/ci-suite/**/*.test.ts",
-                "ux/**/*.test.ts",
-                "voice/**/*.test.ts",
-              ],
-            },
-          });
-          EOF
-          NODE_PATH=/tmp/alcalen-ci-tools/node_modules \
-            /tmp/alcalen-ci-tools/node_modules/.bin/vitest run \
-            --config /tmp/alcalen-ci-tools/vitest.ci.config.mjs \
-            --reporter=default \
-            --reporter=json \
-            --outputFile=/tmp/alcalen-test-report.json
-
-      - name: Validate JSON test report
-        run: |
+          node_modules/.bin/biome check --error-on-warnings --diagnostic-level=warn "${EXISTING_DIRS[@]}"
+          mapfile -d '' files < <(find "${EXISTING_DIRS[@]}" -type f \( -name '*.ts' -o -name '*.tsx' \) -print0)
+          node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --esModuleInterop --jsx react-jsx "${files[@]}"
+          node_modules/.bin/vitest run --config scripts/ci/alcalen.vitest.mjs --reporter=default --reporter=json --outputFile=/tmp/alcalen-test-report.json
           node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/alcalen-test-report.json

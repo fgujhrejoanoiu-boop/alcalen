@@ -18,7 +18,7 @@ const CONTRACT_VERSION = "contracts.telemetry.otel.v1";
 const featureFlagStatusSchema = z.enum(["ACTIVE", "PAUSED", "KILLED", "ROLLED_OUT", "ARCHIVED"]);
 
 const variantAllocationSchema = z.object({
-  key: z.string().min(1),
+  key: z.string().trim().min(1).max(128),
   weightBps: z.number().int().min(0).max(BUCKET_SPACE_SIZE),
 });
 
@@ -31,6 +31,13 @@ const r16FeatureFlagCreateSchema = z.object({
   variants: z
     .array(variantAllocationSchema)
     .min(1)
+    .max(100)
+    .refine(
+      (v) =>
+        new Set(v.map((c) => c.key)).size === v.length &&
+        v.reduce((t, c) => t + c.weightBps, 0) === BUCKET_SPACE_SIZE,
+      "Invalid flag allocation"
+    )
     .default([
       { key: "control", weightBps: 5000 },
       { key: "treatment", weightBps: 5000 },
@@ -85,7 +92,9 @@ function computeStickyBucket(
   bucket: number;
   digest: string;
 } {
-  const digest = createHash("sha256").update(`${tenantId}:${flagKey}:${subjectKey}`).digest("hex");
+  const digest = createHash("sha256")
+    .update(JSON.stringify([tenantId, flagKey, subjectKey]))
+    .digest("hex");
   const bucket = Number.parseInt(digest.slice(0, 8), 16) % BUCKET_SPACE_SIZE;
   return { bucket, digest };
 }
