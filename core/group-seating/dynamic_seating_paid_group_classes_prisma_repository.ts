@@ -11,21 +11,22 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const dynamicSeatingClassCreateSchema = z.object({
-  classTitle: z.string().min(2).max(160),
-  instructorUserId: z.string().min(2).max(128),
-  sessionStartIso: z.string().datetime(),
-  maxSeats: z.number().int().min(1).max(500),
-  reservedSeats: z.number().int().min(0).max(500),
-  seatPriceCents: z.number().int().min(0).default(2500),
-  currency: z.enum(["USD", "EUR", "GBP", "INR"]).default("USD"),
-  waitlistEnabled: z.boolean().default(true),
-  showAttendeeListToGuests: z.boolean().default(false),
-  idempotencyKey: z.string().min(4).optional(),
-  classNodes: z.array(z.string()).optional(),
-  classEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const dynamicSeatingClassCreateSchema = z
+  .object({
+    classTitle: z.string().min(2).max(160),
+    instructorUserId: z.string().min(2).max(128),
+    sessionStartIso: z.string().datetime(),
+    maxSeats: z.number().int().min(1).max(500),
+    reservedSeats: z.number().int().min(0).max(500),
+    seatPriceCents: z.number().int().min(0).max(99999999).default(2500),
+    currency: z.enum(["USD", "EUR", "GBP", "INR"]).default("USD"),
+    waitlistEnabled: z.boolean().default(true),
+    showAttendeeListToGuests: z.boolean().default(false),
+    idempotencyKey: z.string().min(4).optional(),
+    classNodes: z.array(z.string()).optional(),
+    classEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => v.reservedSeats <= v.maxSeats, "Seat capacity exceeded");
 const dynamicSeatingClassUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
@@ -111,7 +112,33 @@ function buildDynamicSeatingClassPayload(
 }
 
 function createDynamicSeatingClassPrismaRouteHandlers(deps: DynamicSeatingClassPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class SnapshotRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (current.version !== params.expectedVersion) return conflict;
+      const prior = JSON.parse(current.payloadJson);
+      const merged = dynamicSeatingClassCreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!merged.success) return conflict;
+      const input = merged.data;
+      if (params.status === "SOLD_OUT" && input.reservedSeats !== input.maxSeats) return conflict;
+      if (input.reservedSeats === input.maxSeats && (params.status === "ACTIVE" || !params.status))
+        params = { ...params, status: "SOLD_OUT" };
+      if (current.status === "SOLD_OUT" && input.reservedSeats < input.maxSeats && !params.status)
+        params = { ...params, status: "ACTIVE" };
+      const payload = buildDynamicSeatingClassPayload(
+        input,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new SnapshotRepository(
     "R18-F72",
     deps.prisma.alcalenDynamicSeatingClassF72,
     deps.prisma.alcalenUsageLedger

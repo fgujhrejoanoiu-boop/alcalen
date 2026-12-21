@@ -182,10 +182,22 @@ describe("R18-F72 Dynamic Seating & Paid Group Classes Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/group-seating", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "SOLD_OUT" }),
+        body: JSON.stringify({
+          id: created.data.id,
+          expectedVersion: 1,
+          status: "SOLD_OUT",
+          reservedSeats: 25,
+        }),
       })
     );
     expect(patchRes.status).toBe(200);
+    const full = JSON.parse((await patchRes.clone().json()).data.payloadJson);
+    expect(full).toMatchObject({
+      soldOut: true,
+      remainingSeats: 0,
+      occupancyPct: 100,
+      projectedGrossCents: 122500,
+    });
 
     const staleRes = await handlers.PATCH(
       new Request("https://alcalen.test/api/v2/alcalen/group-seating", {

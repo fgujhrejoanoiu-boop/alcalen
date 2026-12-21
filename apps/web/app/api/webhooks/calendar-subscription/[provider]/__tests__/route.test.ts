@@ -1,7 +1,7 @@
-import { NextRequest } from "next/server";
-import { describe, test, expect, vi, beforeEach } from "vitest";
-
 import { CalendarSubscriptionService } from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionService";
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { POST } from "../route";
 
 vi.mock("next/server", () => ({
   NextRequest: class MockNextRequest {
@@ -45,7 +45,6 @@ const mockCalendarSubscriptionService = vi.mocked(CalendarSubscriptionService);
 describe("/api/webhooks/calendar-subscription/[provider]", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.resetModules();
   });
 
   describe("Provider validation", () => {
@@ -62,7 +61,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -87,7 +85,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "office365_calendar" }),
       });
@@ -104,7 +101,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
         }
       );
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "unsupported_calendar" }),
       });
@@ -129,7 +125,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -153,7 +148,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -177,7 +171,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -201,7 +194,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -228,7 +220,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -251,7 +242,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -273,7 +263,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isCacheEnabled = mockIsCacheEnabled;
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
 
-      const { POST } = await import("../route");
       const response = await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
@@ -298,7 +287,6 @@ describe("/api/webhooks/calendar-subscription/[provider]", () => {
       mockCalendarSubscriptionService.prototype.isSyncEnabled = mockIsSyncEnabled;
       mockCalendarSubscriptionService.prototype.processWebhook = mockProcessWebhook;
 
-      const { POST } = await import("../route");
       await POST(request, {
         params: Promise.resolve({ provider: "google_calendar" }),
       });
