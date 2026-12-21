@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -124,6 +124,19 @@ function bearerHeader(tenantId: string, roles: ("admin" | "operator" | "auditor"
   };
 }
 
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_CLINICAL_GRANTS",
+    JSON.stringify([
+      {
+        tenantId: "clinic-tenant-1",
+        actorId: "clinician-1",
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F05 HIPAA-Safe Clinical Appointment Slots — Live Prisma & Zero-PHI Suite", () => {
   it("pseudonymizes raw patientReference with SHA-256 so zero PHI is persisted in payloadJson", async () => {
     const { model, usageLedger, rows, ledger } = createHipaaPrismaHarness();

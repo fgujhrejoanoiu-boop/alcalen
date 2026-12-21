@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
@@ -14,17 +15,18 @@ import {
 
 const hipaaSlotCreateSchema = z
   .object({
-    clinicId: z.string().min(2),
-    clinicianId: z.string().min(2),
-    patientReference: z.string().min(2),
+    clinicId: z.string().regex(/^[A-Za-z0-9_-]{2,128}$/),
+    clinicianId: z.string().regex(/^[A-Za-z0-9_-]{2,128}$/),
+    patientReference: z.string().trim().min(2).max(300),
     slotStartIso: z.string().datetime(),
     slotEndIso: z.string().datetime(),
     baaVerified: z.boolean(),
     phiMaskingLevel: z.enum(["STRICT_ZERO_PHI", "PSEUDONYMIZED"]),
     idempotencyKey: z.string().min(4).optional(),
     policyNodes: z.array(z.string()).optional(),
-    policyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+    policyEdges: z.array(z.object({ from: z.string(), to: z.string() }).strict()).optional(),
   })
+  .strict()
   .superRefine((data, ctx) => {
     const startMs = Date.parse(data.slotStartIso);
     const endMs = Date.parse(data.slotEndIso);
@@ -37,12 +39,13 @@ const hipaaSlotCreateSchema = z
     }
   });
 
-const hipaaSlotUpdateSchema = z.object({
-  id: z.string().min(1),
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "LOCKED_CLINICAL", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  baaVerified: z.boolean().optional(),
-});
+const hipaaSlotUpdateSchema = z
+  .object({
+    id: z.string().min(1),
+    expectedVersion: z.number().int().min(1),
+    status: z.enum(["ACTIVE", "LOCKED_CLINICAL", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  })
+  .strict();
 
 type HipaaSlotCreateInput = z.infer<typeof hipaaSlotCreateSchema>;
 type HipaaSlotUpdateInput = z.infer<typeof hipaaSlotUpdateSchema>;
@@ -60,9 +63,31 @@ interface HipaaPrismaDeps {
 }
 
 function pseudonymizePatientReference(tenantId: string, patientReference: string, secret: string): string {
-  return createHmac("sha256", secret).update(`${tenantId}:${patientReference}`, "utf8").digest("hex");
+  return createHmac("sha256", secret)
+    .update(JSON.stringify(["clinical.patient.v1", tenantId, patientReference]), "utf8")
+    .digest("hex");
 }
 
+const clinicalGrants = z.array(
+  z
+    .object({ tenantId: z.string().min(1), actorId: z.string().min(1), expiresAt: z.string().datetime() })
+    .strict()
+);
+function canAccessClinical(
+  tenantId: string,
+  actorId: string,
+  raw = runtimeEnv.ALCALEN_CLINICAL_GRANTS
+): boolean {
+  if (!raw) return false;
+  try {
+    const grants = clinicalGrants.parse(JSON.parse(raw));
+    return grants.some(
+      (g) => g.tenantId === tenantId && g.actorId === actorId && Date.parse(g.expiresAt) > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
 function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
   const repository = new PrismaAlcalenStateRepository(
     "R18-F05",
@@ -75,7 +100,19 @@ function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
     eventType: "com.meridian.r18.hipaa_safe_clinical_appointment_slots.v1",
     routePath: "/api/v2/alcalen/hipaa-safe-clinical-appointment-slots",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (request) => {
+      const auth = await deps.resolveAuth({ ...request, requiredRoles: ["admin", "operator"] });
+      if (!auth.ok) return auth;
+      if (canAccessClinical(auth.actor.tenantId, auth.actor.actorId)) return auth;
+      return {
+        ok: false,
+        status: 403,
+        body: {
+          error: { code: "FORBIDDEN_ROLE", message: "Clinical agreement or access grant unavailable" },
+        },
+        headers: auth.headers,
+      };
+    },
     signingSecret: deps.signingSecret,
     createSchema: hipaaSlotCreateSchema,
     updateSchema: hipaaSlotUpdateSchema,
@@ -84,7 +121,7 @@ function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
     extractDag: (input) =>
       input.policyNodes && input.policyEdges ? { nodes: input.policyNodes, edges: input.policyEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
-      if (!input.baaVerified && !degraded) {
+      if (!input.baaVerified) {
         throw new AlcalenDomainInvariantError(
           403,
           "BAA_NOT_VERIFIED",
@@ -125,6 +162,7 @@ function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
 }
 
 export {
+  canAccessClinical,
   createHipaaPrismaRouteHandlers,
   hipaaSlotCreateSchema,
   hipaaSlotUpdateSchema,
