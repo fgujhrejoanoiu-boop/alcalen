@@ -19,12 +19,12 @@ import {
 const mobilePwaOfflineHostCreateSchema = z.object({
   hostDeviceId: z.string().min(3),
   offlineCacheScope: z.enum(["today_only", "next_7_days", "next_30_days"]),
-  webAuthnEnforced: z.boolean().default(true),
+  webAuthnEnforced: z.literal(true).default(true),
   pushEndpointUrl: z.string().url().optional(),
   lighthousePwaScore: z.number().int().min(0).max(100),
   mobileLoadLatencyMs: z.number().min(0),
   cacheAgeSeconds: z.number().int().min(0).default(0),
-  syncGeneration: z.number().int().min(1).default(1),
+  syncGeneration: z.number().int().safe().min(1).default(1),
   idempotencyKey: z.string().min(4).optional(),
   pwaNodes: z.array(z.string()).optional(),
   pwaEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -35,11 +35,11 @@ const mobilePwaOfflineHostUpdateSchema = z.object({
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "SYNCED", "STALE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
   offlineCacheScope: z.enum(["today_only", "next_7_days", "next_30_days"]).optional(),
-  webAuthnEnforced: z.boolean().optional(),
+  webAuthnEnforced: z.literal(true).optional(),
   lighthousePwaScore: z.number().int().min(0).max(100).optional(),
   mobileLoadLatencyMs: z.number().min(0).optional(),
   cacheAgeSeconds: z.number().int().min(0).optional(),
-  syncGeneration: z.number().int().min(1).optional(),
+  syncGeneration: z.number().int().safe().min(1).optional(),
 });
 
 type MobilePwaOfflineHostCreateInput = z.infer<typeof mobilePwaOfflineHostCreateSchema>;
@@ -133,7 +133,34 @@ function buildPwaHostPayload(
 }
 
 function createMobilePwaOfflineHostPrismaRouteHandlers(deps: MobilePwaOfflineHostPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DeviceRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const prior = await this.findActiveById(params.tenantId, params.id);
+      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+      const current = JSON.parse(prior.payloadJson);
+      if (
+        prior.version !== params.expectedVersion ||
+        prior.status === "REVOKED" ||
+        Number(params.payload.syncGeneration) <= current.syncGeneration
+      )
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            pushEndpointHash: null,
+            pushEnabled: false,
+            manifestDigest: null,
+            manifestSignature: null,
+            backgroundSyncRequired: false,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DeviceRepository(
     "R18-F76",
     deps.prisma.alcalenMobilePwaHostF76,
     deps.prisma.alcalenUsageLedger
