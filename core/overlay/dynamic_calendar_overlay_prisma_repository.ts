@@ -11,16 +11,20 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const candidateSlotSchema = z.object({
-  startIso: z.string().datetime(),
-  endIso: z.string().datetime(),
-  rank: z.number().int().min(1).max(100).optional(),
-});
+const candidateSlotSchema = z
+  .object({
+    startIso: z.string().datetime(),
+    endIso: z.string().datetime(),
+    rank: z.number().int().min(1).max(100).optional(),
+  })
+  .refine((v) => Date.parse(v.startIso) < Date.parse(v.endIso), "Invalid candidate range");
 
-const busyWindowSchema = z.object({
-  startIso: z.string().datetime(),
-  endIso: z.string().datetime(),
-});
+const busyWindowSchema = z
+  .object({
+    startIso: z.string().datetime(),
+    endIso: z.string().datetime(),
+  })
+  .refine((v) => Date.parse(v.startIso) < Date.parse(v.endIso), "Invalid busy interval");
 
 const dynamicCalendarOverlayCreateSchema = z.object({
   provider: z.enum(["google", "microsoft", "anon_ics"]),
@@ -42,8 +46,8 @@ const dynamicCalendarOverlayUpdateSchema = z.object({
   status: z.enum(["ACTIVE", "PAUSED", "ANON_ICS_FALLBACK", "EXPIRED"]).optional(),
   overlayLoadLatencyMs: z.number().int().min(1).max(60_000).optional(),
   oauthFrictionDetected: z.boolean().optional(),
-  hostCandidateSlots: z.array(candidateSlotSchema).max(200).optional(),
-  transientInviteeBusySlots: z.array(busyWindowSchema).max(200).optional(),
+  hostCandidateSlots: z.never().optional(),
+  transientInviteeBusySlots: z.never().optional(),
 });
 
 type CandidateSlot = z.infer<typeof candidateSlotSchema>;
