@@ -163,7 +163,39 @@ function buildSdkCodegenManifest(
 }
 
 function createSdkV1PrismaRouteHandlers(deps: SdkV1PrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class ManifestRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED") return conflict;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { schemaManifestDigest: null, apiKeyScopes: [], embed: null, embedBudgetMet: false },
+        });
+      const prior = JSON.parse(row.payloadJson);
+      const merged = sdkV1CreateSchema.safeParse({ ...prior, ...params.payload });
+      if (!merged.success || merged.data.apiKeyScopes.some((scope) => !prior.apiKeyScopes.includes(scope)))
+        return conflict;
+      const data = buildSdkCodegenManifest(
+        merged.data,
+        params.tenantId,
+        deps.signingSecret,
+        prior.degradedFallback === true
+      );
+      const state = params.status ?? row.status;
+      if (
+        (state === "FROZEN_COMPATIBLE" || state === "BREAKING_REJECTED") &&
+        state !== data.compatibilityStatus
+      )
+        return conflict;
+      return super.updateWithOptimisticLock({ ...params, payload: data });
+    }
+  }
+  const repository = new ManifestRepository(
     "R18-F16",
     deps.prisma.alcalenApiKeyGrantF16,
     deps.prisma.alcalenUsageLedger
