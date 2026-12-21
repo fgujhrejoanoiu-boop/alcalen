@@ -156,7 +156,8 @@ describe("R18-F79 Open-Weight AI Model Research Prisma Route", () => {
     const created = (await createRes.json()) as { data: AlcalenStateRow };
     const payload = JSON.parse(created.data.payloadJson) as Record<string, unknown>;
     expect(payload.featureId).toBe("R18-F79");
-    expect(payload.commercialLicenseVerified).toBe(true);
+    expect(payload.catalogPolicyMatched).toBe(true);
+    expect(payload.commercialLicenseVerified).toBe(false);
     expect(payload.unitEconomicsSlaMet).toBe(true);
     expect(
       verifyModelMatrixAttestation(
@@ -171,7 +172,7 @@ describe("R18-F79 Open-Weight AI Model Research Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/open-weight-ai-model-registry", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "APPROVED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "BENCHMARKING" }),
       })
     );
     expect(patchRes.status).toBe(200);

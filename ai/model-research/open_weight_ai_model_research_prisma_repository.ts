@@ -48,7 +48,7 @@ const openWeightModelResearchCreateSchema = z.object({
 const openWeightModelResearchUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "BENCHMARKING", "APPROVED", "QUARANTINED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "BENCHMARKING", "QUARANTINED", "DEGRADED_FALLBACK"]).optional(),
   sglangFsmJsonEnabled: z.boolean().optional(),
   estimatedCostPer1kBookingsUsd: z.number().min(0.01).max(5).optional(),
 });
@@ -91,7 +91,7 @@ function evaluateOpenWeightModelMatrix(
         `Model "${model}" is quarantined due to non-commercial or MaaS-restricted weights`
       );
     }
-    if (!APPROVED_OPEN_WEIGHT_MODELS[model]) {
+    if (!Object.getOwnPropertyDescriptor(APPROVED_OPEN_WEIGHT_MODELS, model)) {
       throw new AlcalenDomainInvariantError(
         400,
         "UNAPPROVED_OPEN_WEIGHT_MODEL",
@@ -107,7 +107,16 @@ function evaluateOpenWeightModelMatrix(
   }));
 
   const unitEconomicsSlaMet = input.estimatedCostPer1kBookingsUsd <= 0.18 && input.targetGrossMarginPct >= 96;
-  const canonical = `${tenantId}|${input.deploymentCombo}|${dedupedModels.join(",")}|${String(input.sglangFsmJsonEnabled)}|${String(input.offlineDeterministicFallback)}|${input.estimatedCostPer1kBookingsUsd}`;
+  const canonical = JSON.stringify([
+    tenantId,
+    input.deploymentCombo,
+    licenseMatrix,
+    input.sglangFsmJsonEnabled,
+    input.offlineDeterministicFallback,
+    input.weeklyLightgbmRetrainEnabled,
+    input.estimatedCostPer1kBookingsUsd,
+    input.targetGrossMarginPct,
+  ]);
   const matrixDigest = createHash("sha256").update(canonical).digest("hex");
   const attestationSignature = createHmac("sha256", signingSecret)
     .update(`${tenantId}|${matrixDigest}`)
@@ -116,7 +125,7 @@ function evaluateOpenWeightModelMatrix(
   return {
     dedupedModels,
     licenseMatrix,
-    commercialLicenseVerified: true,
+    commercialLicenseVerified: false,
     unitEconomicsSlaMet,
     matrixDigest,
     attestationSignature,
@@ -145,6 +154,7 @@ function buildOpenWeightModelPayload(
     deploymentCombo: input.deploymentCombo,
     selectedModels: evaluation.dedupedModels,
     licenseMatrix: evaluation.licenseMatrix,
+    catalogPolicyMatched: true,
     commercialLicenseVerified: evaluation.commercialLicenseVerified,
     sglangFsmJsonEnabled: input.sglangFsmJsonEnabled,
     weeklyLightgbmRetrainEnabled: input.weeklyLightgbmRetrainEnabled,
