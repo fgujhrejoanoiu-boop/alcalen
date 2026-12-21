@@ -41,7 +41,7 @@ const r42LightragCreateSchema = z
 const r42LightragUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "INDEXED", "STALE", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "STALE", "DEGRADED_FALLBACK"]).optional(),
   queryLatencyMs: z.number().min(0).max(5000).optional(),
 });
 
@@ -91,7 +91,36 @@ function traverseBoundedHops(
 }
 
 function createR42LightragPrismaRouteHandlers(deps: R42LightragPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "STALE") return conflict;
+      const measurement = params.payload.queryLatencyMs;
+      if (params.status === "STALE")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            reachedEntities: [],
+            reachedEntityCount: 0,
+            aggregateWeight: 0,
+            subgraphSignature: null,
+            subgraphDigest: null,
+          },
+        });
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 200 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F28",
     deps.prisma.alcalenGraphSyncEntityF28,
     deps.prisma.alcalenUsageLedger

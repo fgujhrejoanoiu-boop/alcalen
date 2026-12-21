@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/lightrag-graph/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/r42-lightrag-multi-hop-context-enrichment/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F28",
   ["lightrag-graph", primary],
   ["r42-lightrag-multi-hop-context-enrichment", alias],
@@ -23,5 +24,24 @@ verifyFeatureRoutes(
       [{ edges: [{ source: "acct:acme", target: "unknown", relation: "OWNS" }] }, 400],
       [{ maxHops: 4 }, 400],
     ],
+  },
+  {
+    "enforces the measurement boundary before STALE and prevents reactivation": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "INDEXED" }, 400);
+      const passing = await patch(row, { queryLatencyMs: 199 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+      const breached = await patch(passing, { queryLatencyMs: 200 });
+      expect(JSON.parse(breached.payloadJson).slaCompliant).toBe(false);
+      const closed = await patch(breached, { status: "STALE" });
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        reachedEntities: [],
+        reachedEntityCount: 0,
+        aggregateWeight: 0,
+        subgraphSignature: null,
+        subgraphDigest: null,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );

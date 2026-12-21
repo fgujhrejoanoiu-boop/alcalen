@@ -246,7 +246,7 @@ describe("R18-F28 R42 LightRAG Multi-Hop Context Enrichment Prisma Route Handler
       new Request("https://alcalen.test/api/v2/alcalen/lightrag-graph", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "INDEXED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
