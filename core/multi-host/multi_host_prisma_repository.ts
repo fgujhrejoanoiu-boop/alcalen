@@ -9,8 +9,8 @@ import type {
 import {
   type AlcalenRouteRuntimeConfig,
   createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { HeldBookingRepository } from "../booking-holds/held-repository";
 import { reserveHosts } from "../booking-holds/lease";
 import { evaluateQuorum, panelConstraints } from "./quorum";
 
@@ -21,7 +21,12 @@ const multiHostCreateSchema = z
     constraints: panelConstraints.optional(),
     hostIds: z.array(z.string().trim().min(1).max(64)).min(2).max(50),
     quorumRequired: z.number().int().min(1).max(50),
-    lamportClock: z.number().int().min(0).default(0),
+    lamportClock: z
+      .number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER - 1)
+      .default(0),
     idempotencyKey: z.string().min(4).optional(),
     dependencyNodes: z.array(z.string()).optional(),
     dependencyEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -47,8 +52,8 @@ const multiHostCreateSchema = z
 const multiHostUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "LOCKED", "COMPLETED", "DEGRADED_FALLBACK"]).optional(),
-  lamportClock: z.number().int().min(0).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
+  lamportClock: z.never().optional(),
 });
 
 type MultiHostCreateInput = z.infer<typeof multiHostCreateSchema>;
@@ -64,7 +69,9 @@ interface MultiHostRouteHandlerDeps {
 }
 
 function createMultiHostPrismaRouteHandlers(deps: MultiHostRouteHandlerDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  const repository = new HeldBookingRepository(
+    deps.transaction,
+    deps.signingSecret,
     "R18-F03",
     deps.prisma.alcalenCoreF03State,
     deps.prisma.alcalenUsageLedger

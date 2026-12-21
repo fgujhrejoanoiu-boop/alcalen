@@ -170,7 +170,8 @@ async function reserveHosts(
   )
     unavailable();
   await tx.selectedSlots.deleteMany({ where: { uid, releaseAt: { lte: new Date(now) } } });
-  await tx.selectedSlots.createMany({
+  const inserted = await tx.selectedSlots.createManyAndReturn({
+    select: { id: true },
     data: chosen.map((userId) => ({
       userId,
       eventTypeId,
@@ -183,6 +184,7 @@ async function reserveHosts(
   return {
     bookingUid,
     heldHostIds: chosen,
+    heldSlotIds: inserted.map((s) => s.id),
     holdExpiresAt: releaseAt.toISOString(),
     startTime: startTime.toISOString(),
     endTime: endTime.toISOString(),

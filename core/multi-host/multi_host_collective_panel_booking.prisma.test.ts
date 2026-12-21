@@ -605,15 +605,14 @@ describe("R18-F03 Multi-Host Collective & Panel Booking Prisma Route Handlers", 
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "LOCKED",
-          lamportClock: 2,
+          status: "ACTIVE",
         }),
       })
     );
     expect(okPatchRes.status).toBe(200);
     const patchedBody = (await okPatchRes.json()) as { data: AlcalenStateRow };
     expect(patchedBody.data.version).toBe(2);
-    expect(patchedBody.data.status).toBe("LOCKED");
+    expect(patchedBody.data.status).toBe("ACTIVE");
 
     const conflictPatchRes = await handlers.PATCH(
       new Request(ROUTE_URL, {
@@ -625,7 +624,7 @@ describe("R18-F03 Multi-Host Collective & Panel Booking Prisma Route Handlers", 
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "COMPLETED",
+          status: "ACTIVE",
         }),
       })
     );

@@ -8,7 +8,8 @@ import { resetSingleFeatureRouteHandlersForTests } from "../../apps/api/v2/src/m
 function verifyHostLease(
   post: (r: Request) => Promise<Response>,
   makePayload: (ids: string[]) => Record<string, unknown>,
-  count: number
+  count: number,
+  remove: (r: Request) => Promise<Response>
 ) {
   const secret = randomBytes(32).toString("hex");
   beforeAll(() => {
@@ -22,64 +23,7 @@ function verifyHostLease(
     vi.unstubAllEnvs();
     await prisma.$disconnect();
   });
-  async function setup() {
-    const user = () =>
-      prisma.user.create({ data: { email: randomUUID() + "@example.invalid" }, select: { id: true } });
-    const admin = await user();
-    const team = await prisma.team.create({
-      data: { name: "Host lease " + randomUUID() },
-      select: { id: true },
-    });
-    const event = await prisma.eventType.create({
-      data: {
-        teamId: team.id,
-        title: "Routing",
-        slug: randomUUID(),
-        length: 30,
-        schedulingType: "ROUND_ROBIN",
-      },
-      select: { id: true },
-    });
-    const ids: number[] = [];
-    for (let index = 0; index < count; index++) {
-      const host = await user();
-      ids.push(host.id);
-      await prisma.host.create({ data: { eventTypeId: event.id, userId: host.id, weight: 50 } });
-    }
-    await prisma.membership.createMany({
-      data: [
-        { teamId: team.id, userId: admin.id, accepted: true, role: "ADMIN" },
-        ...ids.map((userId) => ({ teamId: team.id, userId, accepted: true, role: "MEMBER" as const })),
-      ],
-    });
-    const startTime = new Date(Date.now() + 3_600_000);
-    const endTime = new Date(startTime.getTime() + 1_800_000);
-    const booking = async () =>
-      prisma.booking.create({
-        data: {
-          uid: randomUUID(),
-          title: "Available",
-          startTime,
-          endTime,
-          status: "AWAITING_HOST",
-          eventTypeId: event.id,
-        },
-        select: { uid: true },
-      });
-    const tenantId = "team-" + team.id;
-    const authorization =
-      "Bearer " + issueAlcalenBearerToken({ sub: "user-" + admin.id, tenantId, roles: ["admin"] }, secret);
-    const submit = (bookingUid: string, key: string, hostIds = ids) =>
-      post(
-        new Request("https://calendar.example.invalid/", {
-          method: "POST",
-          headers: { authorization, "idempotency-key": key, "content-type": "application/json" },
-          body: JSON.stringify({ bookingUid, ...makePayload(hostIds.map(String)) }),
-        })
-      );
-    const slots = () => prisma.selectedSlots.findMany({ where: { eventTypeId: event.id } });
-    return { ids, admin, team, startTime, endTime, tenantId, booking, submit, slots };
-  }
+  const setup = () => setupLease(post, makePayload, count, remove, secret);
   it("reserves one complete set across competing bookings and replays the winner once", async () => {
     const { booking, submit, slots, tenantId } = await setup();
     const input = await Promise.all([booking(), booking()]);
@@ -112,5 +56,125 @@ function verifyHostLease(
     expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId } })).toBe(0);
     expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(0);
   });
+
+  it("denies stale release, releases all hosts on deletion and can rebook", async () => {
+    const { booking, submit, slots, release } = await setup();
+    const first = await booking();
+    const key = randomUUID();
+    const { data } = await (await submit(first.uid, key)).json();
+    expect((await release(data.id, 2)).status).toBe(409);
+    expect(await slots()).toHaveLength(count);
+    expect((await release(data.id, 1)).status).toBe(200);
+    expect(await slots()).toHaveLength(0);
+    expect((await submit(first.uid, key)).status).toBe(409);
+    expect((await submit(first.uid, randomUUID())).status).toBe(201);
+  });
+  it("refuses a replay after the booking is cancelled", async () => {
+    const { booking, submit, tenantId } = await setup();
+    const { uid } = await booking();
+    const key = randomUUID();
+    expect((await submit(uid, key)).status).toBe(201);
+    await prisma.booking.update({ where: { uid }, data: { status: "CANCELLED" } });
+    expect((await submit(uid, key)).status).toBe(409);
+    expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(1);
+  });
+  it("detects a missing lease and never removes the replacement on late cancellation", async () => {
+    const { booking, submit, slots, release } = await setup();
+    const { uid } = await booking();
+    const key = randomUUID();
+    const { data } = await (await submit(uid, key)).json();
+    const ids = (await slots()).map((row) => row.id);
+    await prisma.selectedSlots.deleteMany({ where: { id: { in: ids } } });
+    expect((await submit(uid, key)).status).toBe(409);
+    expect((await submit(uid, randomUUID())).status).toBe(201);
+    expect((await release(data.id, 1)).status).toBe(200);
+    expect(await slots()).toHaveLength(count);
+  });
+  it("checks current admin rights on a replay and on cancellation", async () => {
+    const { admin, team, booking, submit, release, slots } = await setup();
+    const { uid } = await booking();
+    const key = randomUUID();
+    const { data } = await (await submit(uid, key)).json();
+    await prisma.membership.update({
+      where: { userId_teamId: { teamId: team.id, userId: admin.id } },
+      data: { role: "MEMBER" },
+    });
+    expect((await submit(uid, key)).status).toBe(403);
+    expect((await release(data.id, 1)).status).toBe(403);
+    expect(await slots()).toHaveLength(count);
+  });
 }
+
+async function setupLease(
+  post: (r: Request) => Promise<Response>,
+  makePayload: (ids: string[]) => Record<string, unknown>,
+  count: number,
+  remove: (r: Request) => Promise<Response>,
+  secret: string
+) {
+  const user = () =>
+    prisma.user.create({ data: { email: randomUUID() + "@example.invalid" }, select: { id: true } });
+  const admin = await user();
+  const team = await prisma.team.create({
+    data: { name: "Host lease " + randomUUID() },
+    select: { id: true },
+  });
+  const event = await prisma.eventType.create({
+    data: {
+      teamId: team.id,
+      title: "Routing",
+      slug: randomUUID(),
+      length: 30,
+      schedulingType: "ROUND_ROBIN",
+    },
+    select: { id: true },
+  });
+  const ids: number[] = [];
+  for (let index = 0; index < count; index++) {
+    const host = await user();
+    ids.push(host.id);
+    await prisma.host.create({ data: { eventTypeId: event.id, userId: host.id, weight: 50 } });
+  }
+  await prisma.membership.createMany({
+    data: [
+      { teamId: team.id, userId: admin.id, accepted: true, role: "ADMIN" },
+      ...ids.map((userId) => ({ teamId: team.id, userId, accepted: true, role: "MEMBER" as const })),
+    ],
+  });
+  const startTime = new Date(Date.now() + 3_600_000);
+  const endTime = new Date(startTime.getTime() + 1_800_000);
+  const booking = async () =>
+    prisma.booking.create({
+      data: {
+        uid: randomUUID(),
+        title: "Available",
+        startTime,
+        endTime,
+        status: "AWAITING_HOST",
+        eventTypeId: event.id,
+      },
+      select: { uid: true },
+    });
+  const tenantId = "team-" + team.id;
+  const authorization =
+    "Bearer " + issueAlcalenBearerToken({ sub: "user-" + admin.id, tenantId, roles: ["admin"] }, secret);
+  const submit = (bookingUid: string, key: string, hostIds = ids) =>
+    post(
+      new Request("https://calendar.example.invalid/", {
+        method: "POST",
+        headers: { authorization, "idempotency-key": key, "content-type": "application/json" },
+        body: JSON.stringify({ bookingUid, ...makePayload(hostIds.map(String)) }),
+      })
+    );
+  const slots = () => prisma.selectedSlots.findMany({ where: { eventTypeId: event.id } });
+  const release = (id: string, version: number) =>
+    remove(
+      new Request("https://calendar.example.invalid/?id=" + id + "&expectedVersion=" + version, {
+        method: "DELETE",
+        headers: { authorization },
+      })
+    );
+  return { ids, admin, team, startTime, endTime, tenantId, booking, submit, slots, release };
+}
+
 export { verifyHostLease };
