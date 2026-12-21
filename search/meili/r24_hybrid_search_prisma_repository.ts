@@ -101,7 +101,23 @@ function fuseBm25AndVectorRrf(
 }
 
 function createR24HybridSearchPrismaRouteHandlers(deps: R24HybridSearchPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "ARCHIVED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "ARCHIVED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { rankedHits: [], checkpointCursor: null },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F14",
     deps.prisma.alcalenSearchSyncCheckpointF14,
     deps.prisma.alcalenUsageLedger
