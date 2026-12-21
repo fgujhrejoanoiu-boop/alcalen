@@ -91,7 +91,23 @@ function decryptVaultEnvelope(envelope: AesGcmEnvelope, signingSecret: string, t
 }
 
 function createR08E2eeVaultPrismaRouteHandlers(deps: R08E2eeVaultPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { envelope: null, rebacDecisionProof: null, rebacRelation: null },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F18",
     deps.prisma.alcalenSecurityAuditLedgerF18,
     deps.prisma.alcalenUsageLedger
