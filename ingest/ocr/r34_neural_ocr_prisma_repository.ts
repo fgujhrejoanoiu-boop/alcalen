@@ -31,23 +31,49 @@ const wordBoundingBoxSchema = z
     message: "Bounding box must remain within normalized [0, 1] page bounds",
   });
 
-const r34NeuralOcrCreateSchema = z.object({
-  documentId: z.string().min(1),
-  attachmentName: z.string().min(1),
-  mimeType: z.string().min(1).default("application/pdf"),
-  pageCount: z.number().int().min(1).default(1),
-  confidenceScore: z.number().min(0).max(1),
-  hasComplexTables: z.boolean().default(false),
-  wordBoxes: z.array(wordBoundingBoxSchema).default([]),
-  markdownTables: z.array(z.string()).default([]),
-  markdownTableCount: z.number().int().min(0).optional(),
-  msPerPage: z.number().min(0),
-  contentBase64: z.string().optional(),
-  idempotencyKey: z.string().min(4).optional(),
-  ingestNodes: z.array(z.string()).optional(),
-  ingestEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const r34NeuralOcrCreateSchema = z
+  .object({
+    documentId: z.string().min(1),
+    attachmentName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(255)
+      .refine((v) => !v.includes("/") && !v.includes("\\") && !v.includes(String.fromCharCode(0))),
+    mimeType: z.string().min(1).default("application/pdf"),
+    pageCount: z.number().int().min(1).max(200).default(1),
+    confidenceScore: z.number().min(0).max(1),
+    hasComplexTables: z.boolean().default(false),
+    wordBoxes: z
+      .array(wordBoundingBoxSchema)
+      .max(10000)
+      .refine(
+        (v) => v.every((b) => b.w > 0 && b.h > 0 && b.x + b.w <= 1 && b.y + b.h <= 1),
+        "Invalid page coordinates"
+      )
+      .default([]),
+    markdownTables: z.array(z.string()).default([]),
+    markdownTableCount: z.number().int().min(0).optional(),
+    msPerPage: z.number().min(0),
+    contentBase64: z.string().optional(),
+    idempotencyKey: z.string().min(4).optional(),
+    ingestNodes: z.array(z.string()).optional(),
+    ingestEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    const mt = new Map([
+      ["pdf", "application/pdf"],
+      ["jpg", "image/jpeg"],
+      ["jpeg", "image/jpeg"],
+      ["png", "image/png"],
+      ["tif", "image/tiff"],
+      ["tiff", "image/tiff"],
+    ]);
+    return (
+      v.attachmentName.includes(".") &&
+      mt.get(v.attachmentName.toLowerCase().split(".").at(-1) ?? "") === v.mimeType
+    );
+  }, "File type and extension must match");
 const r34NeuralOcrUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
