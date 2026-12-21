@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/email-edge/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/r25-branded-email-edge-inbound-reply-pipe/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F26",
   ["email-edge", primary],
   ["r25-branded-email-edge-inbound-reply-pipe", alias],
@@ -28,5 +29,16 @@ verifyFeatureRoutes(
       [{ threadId: "mail@other.example" }, 400],
       [{ brandDomain: "foreign.invalid" }, 400],
     ],
+  },
+  {
+    "protects provider outcomes and recalculates enqueue compliance": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "BOUNCED" }, 400);
+      await patch(row, { status: "DELIVERED" }, 400);
+      const fast = await patch(row, { enqueueLatencyMs: 119 });
+      expect(JSON.parse(fast.payloadJson).slaCompliant).toBe(true);
+      const slow = await patch(fast, { enqueueLatencyMs: 120 });
+      expect(JSON.parse(slow.payloadJson).slaCompliant).toBe(false);
+    },
   }
 );

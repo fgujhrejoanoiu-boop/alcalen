@@ -65,7 +65,7 @@ const r25EmailEdgeCreateSchema = z
 const r25EmailEdgeUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: r25EmailEdgeStatusSchema.optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   enqueueLatencyMs: z.number().min(0).optional(),
 });
 
@@ -214,7 +214,25 @@ function buildR25EmailEdgeManifest(
 }
 
 function createR25EmailEdgePrismaRouteHandlers(deps: R25EmailEdgePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "DELIVERED" || row.status === "BOUNCED") return conflict;
+      const latency = params.payload.enqueueLatencyMs;
+      if (typeof latency === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: latency < SLA_TARGET_ENQUEUE_MS },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     FEATURE_ID,
     deps.prisma.alcalenCommsDeliveryLogF26,
     deps.prisma.alcalenUsageLedger
