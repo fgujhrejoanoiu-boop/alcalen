@@ -28,6 +28,13 @@ const multiHostCreateSchema = z
   })
   .superRefine((data, ctx) => {
     const uniqueHostIds = new Set(data.hostIds);
+    if (data.bookingUid && data.quorumRequired > uniqueHostIds.size) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["quorumRequired"],
+        message: "A reservation requires enough distinct hosts",
+      });
+    }
     if (uniqueHostIds.size !== data.hostIds.length) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

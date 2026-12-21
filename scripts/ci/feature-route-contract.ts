@@ -12,7 +12,12 @@ function verifyFeatureRoutes(
   featureId: string,
   first: Endpoint,
   alias: Endpoint,
-  example: Record<string, unknown>
+  example: Record<string, unknown>,
+  options?: {
+    configure?: (tenant: string, foreign: string, data: Record<string, unknown>) => void;
+    invalid?: [Record<string, unknown>, number][];
+    excluded?: string[];
+  }
 ) {
   const secret = randomBytes(32).toString("hex");
   const tenantId = `route-${randomUUID()}`;
@@ -46,6 +51,7 @@ function verifyFeatureRoutes(
         throw Error("Select the disposable integration database explicitly");
       resetSingleFeatureRouteHandlersForTests();
       vi.stubEnv("ALCALEN_SIGNING_SECRET", secret);
+      options?.configure?.(tenantId, foreign, example);
     });
     afterAll(async () => {
       resetSingleFeatureRouteHandlersForTests();
@@ -60,6 +66,9 @@ function verifyFeatureRoutes(
         expect((await call(endpoint, "POST", example, "", token(tenantId, "member"))).status).toBe(403);
         expect((await call(endpoint, "POST", { ...example, idempotencyKey: randomUUID() })).status).toBe(400);
         expect((await call(endpoint, "DELETE")).status).toBe(400);
+        for (const [patch, status] of options?.invalid ?? []) {
+          expect((await call(endpoint, "POST", { ...example, ...patch })).status).toBe(status);
+        }
         expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId } })).toBe(0);
         expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(0);
       });
@@ -82,7 +91,12 @@ function verifyFeatureRoutes(
       ).toBe(404);
       const snapshot = await call(alias, "GET", undefined, "?stream=sse");
       expect(snapshot.status).toBe(200);
-      expect(await snapshot.text()).toContain(id);
+      const serialized = await snapshot.text();
+      expect(serialized).toContain(id);
+      for (const excluded of options?.excluded ?? []) {
+        expect(serialized).not.toContain(excluded);
+        expect(JSON.stringify(results)).not.toContain(excluded);
+      }
       const edits = await Promise.all([call(first, "PATCH", update), call(alias, "PATCH", update)]);
       expect(edits.map((x) => x.status).sort()).toEqual([200, 409]);
       const current = await call(first, "GET", undefined, query);
