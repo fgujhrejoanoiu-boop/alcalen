@@ -1,27 +1,33 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch3PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const jsonSchemaPropertySchema = z.object({
-  type: z.enum(["string", "number", "boolean", "object", "array"]),
-  description: z.string().min(1).optional(),
-});
+const jsonSchemaPropertySchema = z
+  .object({
+    type: z.enum(["string", "number", "boolean"]),
+    description: z.string().min(1).optional(),
+  })
+  .strict();
 
-const mcpToolSchemaContract = z.object({
-  type: z.literal("object"),
-  required: z.array(z.string().min(1)).default([]),
-  properties: z.record(z.string().min(1), jsonSchemaPropertySchema),
-  additionalProperties: z.boolean().optional(),
-});
+const mcpToolSchemaContract = z
+  .object({
+    type: z.literal("object"),
+    required: z.array(z.string().min(1)).default([]),
+    properties: z.record(z.string().min(1), jsonSchemaPropertySchema),
+    additionalProperties: z.literal(false),
+  })
+  .strict();
 
 type McpToolSchema = z.infer<typeof mcpToolSchemaContract>;
 type McpRiskTier = "low" | "medium" | "high";
@@ -44,13 +50,18 @@ function validateToolSchemaParameters(
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = [];
   for (const requiredKey of schema.required) {
-    if (args[requiredKey] === undefined || args[requiredKey] === null) {
+    if (
+      !Object.getOwnPropertyDescriptor(args, requiredKey) ||
+      !Object.getOwnPropertyDescriptor(schema.properties, requiredKey) ||
+      args[requiredKey] === undefined ||
+      args[requiredKey] === null
+    ) {
       errors.push(`Missing required parameter: ${requiredKey}`);
     }
   }
   for (const [key, value] of Object.entries(args)) {
     const prop = schema.properties[key];
-    if (!prop) {
+    if (!prop || !Object.getOwnPropertyDescriptor(schema.properties, key)) {
       if (schema.additionalProperties === false) {
         errors.push(`Unexpected parameter not allowed by schema: ${key}`);
       }
@@ -63,21 +74,60 @@ function validateToolSchemaParameters(
   return { valid: errors.length === 0, errors };
 }
 
-function verifyR22CapabilityToken(params: {
-  capabilityToken: string;
-  grantedScopes: readonly string[];
-  requiredScope: string;
-  tenantId: string;
-  signingSecret: string;
-}): { authorized: boolean; capabilityTokenDigest: string } {
-  const capabilityTokenDigest = createHash("sha256")
-    .update(`${params.tenantId}:${params.capabilityToken}:${params.signingSecret}`)
-    .digest("hex");
-  const authorized =
-    params.grantedScopes.includes(params.requiredScope) || params.grantedScopes.includes("mcp:*");
-  return { authorized, capabilityTokenDigest };
+const capabilitySchema = z
+  .object({
+    tenantId: z.string().min(1),
+    actorId: z.string().min(1),
+    tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
+    scope: z.string().min(3),
+    serverId: z.string().min(2),
+    toolName: z.string().min(2),
+    toolVersion: z.string().min(1),
+    schemaHash: z.string().regex(/^[0-9a-f]{64}$/),
+    riskTier: z.enum(["low", "medium", "high"]),
+    expiresAt: z.string().datetime(),
+  })
+  .strict();
+function digest(text: string) {
+  return createHash("sha256").update(text).digest("hex");
 }
-
+function verifyR22CapabilityToken(
+  params: {
+    capabilityToken: string;
+    requiredScope: string;
+    tenantId: string;
+    actorId: string;
+    serverId: string;
+    toolName: string;
+    toolVersion: string;
+    schemaFingerprint: string;
+    riskTier: McpRiskTier;
+  },
+  registry = runtimeEnv.ALCALEN_MCP_GRANTS
+): { authorized: boolean; capabilityTokenDigest: string } {
+  const capabilityTokenDigest = digest(params.capabilityToken);
+  const denied = { authorized: false, capabilityTokenDigest };
+  if (!registry) return denied;
+  try {
+    const grants = z.array(capabilitySchema).parse(JSON.parse(registry));
+    const matches = grants.filter((grant) => grant.tokenHash === capabilityTokenDigest);
+    const grant = matches[0];
+    if (matches.length !== 1 || !grant) return denied;
+    const authorized =
+      grant.tenantId === params.tenantId &&
+      grant.actorId === params.actorId &&
+      grant.scope === params.requiredScope &&
+      grant.serverId === params.serverId &&
+      grant.toolName === params.toolName &&
+      grant.toolVersion === params.toolVersion &&
+      grant.riskTier === params.riskTier &&
+      grant.schemaHash === params.schemaFingerprint &&
+      Date.parse(grant.expiresAt) > Date.now();
+    return { authorized, capabilityTokenDigest };
+  } catch {
+    return denied;
+  }
+}
 function resolveApprovalState(riskTier: McpRiskTier, requiresHumanApproval?: boolean): McpApprovalState {
   if (riskTier === "high" || requiresHumanApproval === true) {
     return "PENDING_APPROVAL";
@@ -118,15 +168,21 @@ const mcpGatewayCreateSchema = z
     }
   });
 
-const mcpGatewayUpdateSchema = z.object({
-  id: z.string().min(1),
-  expectedVersion: z.number().int().min(1),
-  status: z
-    .enum(["PENDING_APPROVAL", "APPROVED", "REJECTED", "AUTO_APPROVED", "EXECUTED", "DEGRADED_FALLBACK"])
-    .optional(),
-  approvalDecision: z.enum(["APPROVE", "REJECT"]).optional(),
-  reviewerNote: z.string().max(500).optional(),
-});
+const mcpGatewayUpdateSchema = z
+  .object({
+    id: z.string().min(1),
+    expectedVersion: z.number().int().min(1),
+    status: z.enum(["PENDING_APPROVAL", "APPROVED", "REJECTED"]).optional(),
+    approvalDecision: z.enum(["APPROVE", "REJECT"]).optional(),
+    reviewerNote: z.string().max(500).optional(),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      (input.status === "APPROVED") === (input.approvalDecision === "APPROVE") &&
+      (input.approvalDecision !== "REJECT" || input.status === "REJECTED"),
+    "Decision and approval status disagree"
+  );
 
 type McpGatewayCreateInput = z.infer<typeof mcpGatewayCreateSchema>;
 type McpGatewayUpdateInput = z.infer<typeof mcpGatewayUpdateSchema>;
@@ -166,22 +222,33 @@ function createMcpGatewayPrismaRouteHandlers(deps: McpGatewayPrismaDeps) {
         ? { nodes: input.workflowNodes, edges: input.workflowEdges }
         : null,
     computeDomainPayload: (input, actor, degraded) => {
+      const schemaFingerprint = digest(JSON.stringify(input.toolSchema));
       const capability = verifyR22CapabilityToken({
         capabilityToken: input.capabilityToken,
-        grantedScopes: input.grantedScopes,
+        actorId: actor.actorId,
+        serverId: input.serverId,
+        toolName: input.toolName,
+        toolVersion: input.toolVersion,
+        schemaFingerprint,
+        riskTier: input.riskTier,
         requiredScope: input.requiredScope,
         tenantId: actor.tenantId,
-        signingSecret: deps.signingSecret,
       });
+      if (!capability.authorized || degraded)
+        throw new AlcalenDomainInvariantError(
+          403,
+          "CAPABILITY_DENIED",
+          "No active capability for this tool and principal"
+        );
       const approvalState = resolveApprovalState(input.riskTier, input.requiresHumanApproval);
-      const schemaFingerprint = createHash("sha256").update(JSON.stringify(input.toolSchema)).digest("hex");
+
       return {
         contractVersion: "contracts.mcp.gateway.v1",
         serverId: input.serverId,
         toolName: input.toolName,
         toolVersion: input.toolVersion,
         schemaFingerprint,
-        validatedArguments: input.arguments,
+        argumentDigest: digest(JSON.stringify(input.arguments)),
         requiredScope: input.requiredScope,
         capabilityAuthorized: capability.authorized,
         capabilityTokenDigest: capability.capabilityTokenDigest,

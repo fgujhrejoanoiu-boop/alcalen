@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -155,9 +156,66 @@ const BASE_TOOL_SCHEMA = {
     notifyHost: { type: "boolean" as const, description: "Send host notification" },
     delayMinutes: { type: "number" as const, description: "Optional reschedule offset" },
   },
-  additionalProperties: false,
+  additionalProperties: false as const,
 };
 
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const boundTool = {
+  tenantId: "org-42",
+  actorId: "user-org-42",
+  serverId: "mcp-calendar-01",
+  toolName: "reschedule_booking",
+};
+const highGrant = {
+  ...boundTool,
+  toolVersion: "2.1.0",
+  scope: "mcp:bookings:write",
+  tokenHash: digest("r22-capability-secret-token-alpha-001"),
+  riskTier: "high",
+  schemaHash: digest(JSON.stringify(BASE_TOOL_SCHEMA)),
+  expiresAt: new Date(Date.now() + 600000).toISOString(),
+};
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_MCP_GRANTS",
+    JSON.stringify([
+      highGrant,
+      {
+        ...highGrant,
+        tokenHash: digest("r22-capability-secret-token-tenantA"),
+        toolVersion: "1.0.0",
+        riskTier: "low",
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
+it("revokes tool access by expiry, registry removal or principal change", () => {
+  const params = {
+    ...boundTool,
+    toolVersion: "2.1.0",
+    capabilityToken: "r22-capability-secret-token-alpha-001",
+    requiredScope: highGrant.scope,
+    schemaFingerprint: highGrant.schemaHash,
+    riskTier: "high" as const,
+  };
+  expect(verifyR22CapabilityToken(params).authorized).toBe(true);
+  for (const raw of [
+    "[]",
+    "{",
+    JSON.stringify([highGrant, highGrant]),
+    JSON.stringify([{ ...highGrant, expiresAt: new Date(0).toISOString() }]),
+  ])
+    expect(verifyR22CapabilityToken(params, raw).authorized).toBe(false);
+  for (const change of [
+    { actorId: "another" },
+    { tenantId: "other" },
+    { schemaFingerprint: "wrong" },
+    { requiredScope: "mcp:*" },
+    { toolVersion: "2.1.1" },
+  ])
+    expect(verifyR22CapabilityToken({ ...params, ...change }).authorized).toBe(false);
+});
 describe("R18-F12 Typed MCP Server & Tool-Schema Contract — Live Prisma & Route Suite", () => {
   it("validates JSON-Schema parameters, SHA-256 capability tokens, and approval states", () => {
     const ok = validateToolSchemaParameters(BASE_TOOL_SCHEMA, {
@@ -175,11 +233,12 @@ describe("R18-F12 Typed MCP Server & Tool-Schema Contract — Live Prisma & Rout
     expect(bad.errors.length).toBeGreaterThanOrEqual(2);
 
     const cap = verifyR22CapabilityToken({
-      capabilityToken: "r22-cap-token-998877665544",
-      grantedScopes: ["mcp:bookings:write"],
-      requiredScope: "mcp:bookings:write",
-      tenantId: "org-42",
-      signingSecret: SECRET,
+      ...boundTool,
+      toolVersion: "2.1.0",
+      capabilityToken: "r22-capability-secret-token-alpha-001",
+      requiredScope: highGrant.scope,
+      schemaFingerprint: highGrant.schemaHash,
+      riskTier: "high",
     });
     expect(cap.authorized).toBe(true);
     expect(cap.capabilityTokenDigest).toMatch(/^[a-f0-9]{64}$/);
