@@ -707,64 +707,33 @@ export function expectCalendarEventCreationFailureEmails({
   );
 }
 
-export function expectSuccessfulRoundRobinReschedulingEmails({
+export async function expectSuccessfulRoundRobinReschedulingEmails({
   emails,
   newOrganizer,
   prevOrganizer,
-  bookerReschedule,
+  previousHostNotice = "event_request_cancelled",
 }: {
   emails: Fixtures["emails"];
   newOrganizer: { email: string; name: string };
   prevOrganizer: { email: string; name: string };
-  bookerReschedule?: boolean;
+  previousHostNotice?: "event_request_cancelled" | "event_request_reassigned";
 }) {
-  if (newOrganizer !== prevOrganizer) {
-    vi.waitFor(() => {
-      // new organizer should receive scheduling emails
+  const changed = newOrganizer.email !== prevOrganizer.email;
+  await vi.waitFor(() => {
+    expect(emails).toHaveEmail(
+      {
+        heading: changed ? "new_event_scheduled" : "event_has_been_rescheduled",
+        to: newOrganizer.email,
+      },
+      newOrganizer.email
+    );
+    if (changed) {
       expect(emails).toHaveEmail(
-        {
-          heading: "new_event_scheduled",
-          to: `${newOrganizer.email}`,
-        },
-        `${newOrganizer.email}`
+        { heading: previousHostNotice, to: prevOrganizer.email },
+        prevOrganizer.email
       );
-    });
-
-    vi.waitFor(() => {
-      // old organizer should receive cancelled emails
-      expect(emails).toHaveEmail(
-        {
-          heading: "event_request_cancelled",
-          to: `${prevOrganizer.email}`,
-        },
-        `${prevOrganizer.email}`
-      );
-    });
-
-    // if booking is rescheduled by booker, old organizer should receive reassigned emails
-    if (bookerReschedule) {
-      vi.waitFor(() => {
-        expect(emails).toHaveEmail(
-          {
-            heading: "event_request_reassigned",
-            to: `${prevOrganizer.email}`,
-          },
-          `${prevOrganizer.email}`
-        );
-      });
     }
-  } else {
-    vi.waitFor(() => {
-      // organizer should receive rescheduled emails
-      expect(emails).toHaveEmail(
-        {
-          heading: "event_has_been_rescheduled",
-          to: `${newOrganizer.email}`,
-        },
-        `${newOrganizer.email}`
-      );
-    });
-  }
+  });
 }
 
 export function expectSuccessfulBookingRescheduledEmails({

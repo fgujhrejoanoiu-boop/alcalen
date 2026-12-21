@@ -324,12 +324,13 @@ describe("roundRobinManualReassignment test", () => {
       destinationCalendars: expect.arrayContaining([expect.objectContaining(testDestinationCalendar)]),
     });
 
-    expectBookingToBeInDatabase({
+    await expectBookingToBeInDatabase({
       uid: bookingToReassignUid,
       userId: newHost.id,
     });
 
-    expectSuccessfulRoundRobinReschedulingEmails({
+    await expectSuccessfulRoundRobinReschedulingEmails({
+      previousHostNotice: "event_request_reassigned",
       prevOrganizer: originalHost,
       newOrganizer: newHost,
       emails,
@@ -471,7 +472,7 @@ describe("roundRobinManualReassignment test", () => {
       changedOrganizer: false,
     });
 
-    expectBookingToBeInDatabase({
+    await expectBookingToBeInDatabase({
       uid: bookingToReassignUid,
       userId: fixedHost.id,
     });
@@ -699,7 +700,7 @@ describe("roundRobinManualReassignment - Location Changes", () => {
         ]),
       });
 
-      expectBookingToBeInDatabase({
+      await expectBookingToBeInDatabase({
         uid: bookingToReassignUid,
         userId: zoomHost.id,
       });

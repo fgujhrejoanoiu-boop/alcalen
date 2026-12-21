@@ -2,22 +2,22 @@ import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch1PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
-import {
-  type TenantCircuitBreaker,
-  type TenantTokenBucketLimiter,
-  verifyHmacSignature,
+import type {
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { intentId } from "./stripe-events";
 
 const paymentGatedCreateSchema = z.object({
   bookingUid: z.string().min(3),
-  amountCents: z.number().int().min(100),
+  amountCents: z.number().int().min(100).max(99999999),
   currency: z.enum(["USD", "EUR", "GBP", "INR"]),
   noShowFeePercent: z.number().int().min(0).max(100),
-  stripePaymentIntentId: z.string().min(5),
+  stripePaymentIntentId: intentId,
   idempotencyKey: z.string().min(4).optional(),
 });
 
@@ -40,16 +40,6 @@ interface PaymentGatedPrismaDeps {
   signingSecret: string;
   circuitBreaker?: TenantCircuitBreaker;
   rateLimiter?: TenantTokenBucketLimiter;
-}
-
-/**
- * Verifies a Stripe webhook HMAC-SHA256 signature using constant-time comparison.
- */
-function verifyStripeWebhookSignature(payload: string, signatureHex: string, webhookSecret: string): boolean {
-  if (!payload || !signatureHex || !webhookSecret) {
-    return false;
-  }
-  return verifyHmacSignature(payload, signatureHex, webhookSecret);
 }
 
 function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
@@ -104,10 +94,5 @@ function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
   });
 }
 
-export {
-  createPaymentGatedPrismaRouteHandlers,
-  paymentGatedCreateSchema,
-  paymentGatedUpdateSchema,
-  verifyStripeWebhookSignature,
-};
+export { createPaymentGatedPrismaRouteHandlers, paymentGatedCreateSchema, paymentGatedUpdateSchema };
 export type { PaymentGatedCreateInput, PaymentGatedPrismaDeps, PaymentGatedUpdateInput };
