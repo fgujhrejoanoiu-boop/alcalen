@@ -24,11 +24,16 @@ const TERRITORY_TIER_PRIORITY: Readonly<Record<TerritoryFirmographicTier, number
 };
 
 const territoryRouterCreateSchema = z.object({
-  accountDomain: z.string().min(3),
+  accountDomain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
   geoRegion: z.enum(["NA", "EMEA", "APAC", "LATAM"]),
   firmographicTier: z.enum(["enterprise", "mid_market", "smb"]),
-  ownerAeId: z.string().min(2),
-  crmDeltaCursor: z.string().min(1).default("cursor-0"),
+  ownerAeId: z.string().trim().min(2).max(128),
+  crmDeltaCursor: z.string().trim().min(1).max(2048).default("cursor-0"),
   routeAccuracyPct: z.number().min(0).max(100).default(99.9),
   idempotencyKey: z.string().min(4).optional(),
   territoryNodes: z.array(z.string()).optional(),
@@ -143,7 +148,9 @@ function buildTerritoryRouterPayload(
     geoRegion: resolved.geoRegion,
     firmographicTier: resolved.firmographicTier,
     ownerAeId: resolved.ownerAeId,
-    crmDeltaCursor: resolved.crmDeltaCursor,
+    crmDeltaCursorDigest: createHmac("sha256", signingSecret)
+      .update(JSON.stringify([tenantId, resolved.crmDeltaCursor]))
+      .digest("hex"),
     territoryKey: resolved.territoryKey,
     routingPriority: resolved.routingPriority,
     routeAccuracyPct: resolved.routeAccuracyPct,
