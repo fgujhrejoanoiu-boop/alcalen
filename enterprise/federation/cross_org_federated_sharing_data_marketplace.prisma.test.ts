@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -182,6 +182,20 @@ function bearer(tenantId: string, roles: ("admin" | "operator" | "auditor")[]) {
   return { authorization: `Bearer ${token}` };
 }
 
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_PARTNER_GRANTS",
+    JSON.stringify([
+      {
+        tenantId: "tenant-fed-1",
+        partnerOrgId: "org-partner-meridian-eu",
+        capabilities: ["calendar.freebusy", "schema.export"],
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F37 Cross-Org Federated Sharing & Data Marketplace Prisma Route Suite", () => {
   it("intersects, deduplicates, and sorts offered and requested capabilities", () => {
     const result = intersectCapabilities(

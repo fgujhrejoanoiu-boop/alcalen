@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch8PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
@@ -18,7 +19,7 @@ const FEDERATION_MARKETPLACE_CONTRACT_VERSION = "internal.core.v1";
 const FEDERATION_MARKETPLACE_SLA_TARGET_NEGOTIATION_MS = 50;
 
 const federationMarketplaceCreateSchema = z.object({
-  partnerOrgId: z.string().min(2),
+  partnerOrgId: z.string().trim().min(2).max(160),
   offeredCapabilities: z.array(z.string().min(1)).default([]),
   requestedCapabilities: z.array(z.string().min(1)).default([]),
   negotiationLatencyMs: z.number().min(0).default(19),
@@ -58,7 +59,7 @@ function normalizeCapabilities(capabilities: readonly string[]): string[] {
       unique.add(trimmed);
     }
   }
-  return [...unique].sort((a, b) => a.localeCompare(b));
+  return Array.from(unique).sort((a, b) => a.localeCompare(b));
 }
 
 function intersectCapabilities(offered: readonly string[], requested: readonly string[]): string[] {
@@ -70,9 +71,34 @@ function intersectCapabilities(offered: readonly string[], requested: readonly s
       matched.add(trimmed);
     }
   }
-  return [...matched].sort((a, b) => a.localeCompare(b));
+  return Array.from(matched).sort((a, b) => a.localeCompare(b));
 }
 
+const partnerGrant = z
+  .object({
+    tenantId: z.string().min(1),
+    partnerOrgId: z.string().min(1),
+    capabilities: z.array(z.string().regex(/^[a-z0-9_:-]+(?:\.[a-z0-9_:-]+)*$/)),
+    expiresAt: z.string().datetime(),
+  })
+  .strict();
+function partnerCapabilities(
+  tenantId: string,
+  partnerOrgId: string,
+  raw = runtimeEnv.ALCALEN_PARTNER_GRANTS
+): string[] {
+  if (!raw || tenantId === partnerOrgId) return [];
+  try {
+    const matches = z
+      .array(partnerGrant)
+      .parse(JSON.parse(raw))
+      .filter((v) => v.tenantId === tenantId && v.partnerOrgId === partnerOrgId);
+    if (matches.length !== 1 || Date.parse(matches[0].expiresAt) <= Date.now()) return [];
+    return normalizeCapabilities(matches[0].capabilities);
+  } catch {
+    return [];
+  }
+}
 function buildFederationMarketplacePayload(
   input: FederationMarketplaceCreateInput,
   tenantId: string,
@@ -81,7 +107,11 @@ function buildFederationMarketplacePayload(
 ): Record<string, unknown> {
   const offeredCapabilities = normalizeCapabilities(input.offeredCapabilities);
   const requestedCapabilities = normalizeCapabilities(input.requestedCapabilities);
-  const negotiatedCapabilities = intersectCapabilities(offeredCapabilities, requestedCapabilities);
+  const authorized = degraded ? [] : partnerCapabilities(tenantId, input.partnerOrgId);
+  const negotiatedCapabilities = intersectCapabilities(
+    authorized,
+    intersectCapabilities(offeredCapabilities, requestedCapabilities)
+  );
   const canonicalEnvelope = JSON.stringify({
     tenantId,
     contractVersion: FEDERATION_MARKETPLACE_CONTRACT_VERSION,
@@ -139,6 +169,7 @@ function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketpl
 }
 
 export {
+  partnerCapabilities,
   buildFederationMarketplacePayload,
   createFederationMarketplacePrismaRouteHandlers,
   FEDERATION_MARKETPLACE_CONTRACT_VERSION,
