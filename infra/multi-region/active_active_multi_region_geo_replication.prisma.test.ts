@@ -332,7 +332,7 @@ describe("R18-F36 Active-Active Multi-Region Geo-Replication Prisma Route Suite"
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { ...bearer("tenant-mr-1", ["operator"]), "content-type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "DRAINING" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ACTIVE" }),
       })
     );
     expect(conflictRes.status).toBe(409);
@@ -344,7 +344,7 @@ describe("R18-F36 Active-Active Multi-Region Geo-Replication Prisma Route Suite"
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "FAILOVER",
+          status: "ACTIVE",
           edgeToRegionTtfbMs: 55,
         }),
       })
