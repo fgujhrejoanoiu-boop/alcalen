@@ -371,6 +371,11 @@ describe("R18-F41 Instant Form-to-Meet Concierge Prisma Route Suite", () => {
     expect(noGdprPayload.spamScore).toBe(5);
     expect(noGdprPayload.routeToSlotMs).toBe(145);
     expect(noGdprPayload.routingOutcome).toBe("GDPR_BLOCKED");
+    expect(noGdprPayload).toMatchObject({
+      leadEmailDomain: null,
+      assignedOwnerId: null,
+      conciergeRoutingDigest: null,
+    });
     expect(noGdprPayload.slaCompliant).toBe(false);
 
     const spamRes = await handlers.POST(

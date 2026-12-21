@@ -22,12 +22,17 @@ const crmLookupSourceSchema = z.enum(["r26_live", "cached_owner_map"]);
 const instantFormConciergeStatusSchema = z.enum(["ACTIVE", "BOOKED", "SPAM_BLOCKED", "DEGRADED_FALLBACK"]);
 
 const instantFormConciergeCreateSchema = z.object({
-  leadEmailDomain: z.string().min(2),
+  leadEmailDomain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(253)
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
   formId: z.string().min(1),
   gdprConsentGranted: z.boolean(),
   spamScore: z.number().min(0).max(100).default(5),
   crmLookupSource: crmLookupSourceSchema,
-  assignedOwnerId: z.string().min(1),
+  assignedOwnerId: z.string().trim().min(1).max(128),
   routeToSlotMs: z.number().min(0).default(145),
   idempotencyKey: z.string().min(4).optional(),
   ruleNodes: z.array(z.string()).optional(),
@@ -162,17 +167,18 @@ function buildInstantFormConciergePayload(
     routeToSlotMs: input.routeToSlotMs,
   });
 
+  const disclose = !degraded && evaluation.gdprConsentGranted && evaluation.spamScore < SPAM_SCORE_THRESHOLD;
   return {
     featureId: FEATURE_ID,
     contractVersion: CONTRACT_VERSION,
-    leadEmailDomain: evaluation.leadEmailDomain,
+    leadEmailDomain: disclose ? evaluation.leadEmailDomain : null,
     formId: evaluation.formId,
     gdprConsentGranted: evaluation.gdprConsentGranted,
     spamScore: evaluation.spamScore,
     crmLookupSource: evaluation.crmLookupSource,
-    assignedOwnerId: evaluation.assignedOwnerId,
+    assignedOwnerId: disclose ? evaluation.assignedOwnerId : null,
     routeToSlotMs: evaluation.routeToSlotMs,
-    conciergeRoutingDigest: evaluation.conciergeRoutingDigest,
+    conciergeRoutingDigest: disclose ? evaluation.conciergeRoutingDigest : null,
     routingOutcome: evaluation.routingOutcome,
     slaTargetMs: evaluation.slaTargetMs,
     slaCompliant: evaluation.slaCompliant,
