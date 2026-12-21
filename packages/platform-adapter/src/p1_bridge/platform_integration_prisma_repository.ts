@@ -15,9 +15,13 @@ const P1_PARTICIPATING_REPOS = ["R12", "R18", "R20", "R21", "R22", "R26", "R29"]
 
 const platformIntegrationCreateSchema = z.object({
   platformId: z.enum(["P1_MERIDIAN_REVENUE_OS", "P7_VITATALENT_HEALTH_CLOUD"]),
-  participatingRepos: z.array(z.enum(P1_PARTICIPATING_REPOS)).min(1).max(7),
-  zedToken: z.string().min(6).max(256),
-  standaloneFallbackReady: z.boolean().default(true),
+  participatingRepos: z
+    .array(z.enum(P1_PARTICIPATING_REPOS))
+    .min(1)
+    .max(7)
+    .refine((v) => new Set(v).size === v.length, "Duplicate repository"),
+  zedToken: z.string().trim().min(6).max(256),
+  standaloneFallbackReady: z.boolean().default(false),
   sdkHopOverheadMs: z.number().min(0).max(500).default(12),
   fallbackSwitchoverMs: z.number().min(0).max(2000).default(185),
   idempotencyKey: z.string().min(4).optional(),
@@ -84,7 +88,7 @@ function createPlatformIntegrationPrismaRouteHandlers(deps: PlatformIntegrationP
         ? { nodes: input.workflowNodes, edges: input.workflowEdges }
         : null,
     computeDomainPayload: (input, actor, degraded) => {
-      const sortedRepos = [...new Set(input.participatingRepos)].sort();
+      const sortedRepos = Array.from(new Set(input.participatingRepos)).sort();
       const sla = evaluatePlatformIntegrationSla(
         input.sdkHopOverheadMs,
         input.fallbackSwitchoverMs,
@@ -94,7 +98,9 @@ function createPlatformIntegrationPrismaRouteHandlers(deps: PlatformIntegrationP
         .update(`${actor.tenantId}:${input.platformId}:${sortedRepos.join(",")}:${input.zedToken}`)
         .digest("hex");
       const zedTokenAttestation = createHmac("sha256", deps.signingSecret)
-        .update(`${actor.tenantId}:${input.platformId}:${input.zedToken}`)
+        .update(
+          JSON.stringify([actor.tenantId, actor.actorId, input.platformId, sortedRepos, input.zedToken])
+        )
         .digest("hex");
       return {
         contractVersion: "contracts.platform.sdk.p1_p8.v1",
