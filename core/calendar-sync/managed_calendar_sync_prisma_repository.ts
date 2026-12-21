@@ -10,8 +10,12 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { comparison, resolveDelta, retryPolicy } from "./conflicts";
 
 const managedCalendarSyncCreateSchema = z.object({
+  delta: comparison.optional(),
+  providerStatus: z.number().int().min(100).max(599).optional(),
+  retryAfterSec: z.number().int().min(0).max(86400).optional(),
   provider: z.enum(["google", "microsoft_graph", "exchange_ews", "caldav"]),
   accountEmail: z.string().email().max(180),
   oauthAccessToken: z.string().min(8).max(4096),
@@ -56,12 +60,18 @@ interface EncryptedTokenEnvelope {
   authTagHex: string;
   ciphertextHex: string;
   keyFingerprint: string;
+  context?: string;
 }
 
-function encryptOAuthTokenAes256Gcm(plaintextToken: string, signingSecret: string): EncryptedTokenEnvelope {
+function encryptOAuthTokenAes256Gcm(
+  plaintextToken: string,
+  signingSecret: string,
+  context?: string
+): EncryptedTokenEnvelope {
   const key = createHash("sha256").update(signingSecret).digest();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
+  if (context) cipher.setAAD(Buffer.from(context));
   const encrypted = Buffer.concat([cipher.update(plaintextToken, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   const keyFingerprint = createHash("sha256").update(key).digest("hex").slice(0, 16);
@@ -71,6 +81,7 @@ function encryptOAuthTokenAes256Gcm(plaintextToken: string, signingSecret: strin
     authTagHex: authTag.toString("hex"),
     ciphertextHex: encrypted.toString("hex"),
     keyFingerprint,
+    context,
   };
 }
 
@@ -114,8 +125,12 @@ function createManagedCalendarSyncPrismaRouteHandlers(deps: ManagedCalendarSyncP
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.syncNodes && input.syncEdges ? { nodes: input.syncNodes, edges: input.syncEdges } : null,
-    computeDomainPayload: (input) => {
-      const encryptedOAuth = encryptOAuthTokenAes256Gcm(input.oauthAccessToken, deps.signingSecret);
+    computeDomainPayload: (input, actor) => {
+      const encryptedOAuth = encryptOAuthTokenAes256Gcm(
+        input.oauthAccessToken,
+        deps.signingSecret,
+        JSON.stringify([actor.tenantId, input.provider, input.accountEmail.toLowerCase()])
+      );
       const backoffPlan = computeAdaptiveBackoffPlan(
         input.providerRateLimitHits,
         input.webhookDeltaLatencyMs
@@ -138,7 +153,11 @@ function createManagedCalendarSyncPrismaRouteHandlers(deps: ManagedCalendarSyncP
         r03WebhookTopic: input.r03WebhookTopic,
         r07TelemetryMetricKey: input.r07TelemetryMetricKey,
         syncCursor: input.syncCursor,
-        nylasTaxEliminated: true,
+        conflictOutcome: input.delta ? resolveDelta(input.delta) : undefined,
+        nextAction:
+          input.providerStatus === undefined
+            ? undefined
+            : retryPolicy(input.providerStatus, input.retryAfterSec, input.providerRateLimitHits),
         syncDigest,
       };
     },

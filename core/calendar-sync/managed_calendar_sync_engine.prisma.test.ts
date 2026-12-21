@@ -218,13 +218,17 @@ describe("R18-F46 Managed Calendar Sync Engine (CalDAV/EWS)", () => {
     };
     expect(createdBody.data.payloadJson).not.toContain(rawToken);
     const parsedPayload = JSON.parse(createdBody.data.payloadJson) as {
-      encryptedOAuth: { algorithm: string };
+      encryptedOAuth: { algorithm: string; context: string };
       slaWithin3sDelta: boolean;
-      nylasTaxEliminated: boolean;
     };
     expect(parsedPayload.encryptedOAuth.algorithm).toBe("aes-256-gcm");
     expect(parsedPayload.slaWithin3sDelta).toBe(true);
-    expect(parsedPayload.nylasTaxEliminated).toBe(true);
+    expect(parsedPayload).not.toHaveProperty("nylasTaxEliminated");
+    expect(JSON.parse(parsedPayload.encryptedOAuth.context)).toEqual([
+      "tenant_sync_a",
+      "caldav",
+      "ops@acme.example",
+    ]);
 
     const dedup = await handlers.POST(
       new Request("https://alcalen.test/api/v2/alcalen/calendar-sync-engine", {
