@@ -12,15 +12,22 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const waitlistEntrySchema = z.object({
-  contactId: z.string().min(1).max(128),
+  contactId: z.string().trim().min(1).max(128),
   priorityScore: z.number().min(0).max(100),
   smsOptInConsent: z.boolean(),
-  emailOptInConsent: z.boolean().default(true),
+  emailOptInConsent: z.boolean().default(false),
 });
 
 const smartWaitlistBackfillCreateSchema = z.object({
   cancelledSlotId: z.string().min(1).max(128),
-  waitlistEntries: z.array(waitlistEntrySchema).min(1).max(500),
+  waitlistEntries: z
+    .array(waitlistEntrySchema)
+    .min(1)
+    .max(500)
+    .refine(
+      (entries) => new Set(entries.map((e) => e.contactId)).size === entries.length,
+      "Duplicate waitlist contact"
+    ),
   claimLatencySec: z.number().int().min(0).max(3600).default(18),
   r25BlastChannel: z.enum(["sms_and_email", "sms_only", "email_only"]).default("sms_and_email"),
   r03WebhookTopic: z.string().min(1).max(128).default("r03.waitlist.backfill.v1"),
@@ -76,6 +83,16 @@ interface WaitlistBackfillPlan {
   r38ScorerApplied: boolean;
 }
 
+function eligibleForChannel(
+  list: readonly WaitlistEntryInput[],
+  channel: SmartWaitlistBackfillCreateInput["r25BlastChannel"]
+) {
+  return list.map((entry) => ({
+    ...entry,
+    smsOptInConsent: entry.smsOptInConsent && channel !== "email_only",
+    emailOptInConsent: entry.emailOptInConsent && channel !== "sms_only",
+  }));
+}
 function rankWaitlistBackfillCandidates(
   cancelledSlotId: string,
   entries: readonly WaitlistEntryInput[],
@@ -137,12 +154,41 @@ function rankWaitlistBackfillCandidates(
     claimLatencySec,
     slaWithin60sClaim: claimLatencySec < 60,
     consentEnforced: true,
-    r38ScorerApplied: true,
+    r38ScorerApplied: false,
   };
 }
 
 function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackfillPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class ClaimRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const current = await this.findActiveById(params.tenantId, params.id);
+      if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (current.version !== params.expectedVersion || current.status !== "ACTIVE") return conflict;
+      const candidate = params.payload.claimedByContactId;
+      if (params.status === "CLAIMED") {
+        const plan = JSON.parse(current.payloadJson);
+        if (
+          !candidate ||
+          !plan.rankedCandidates.some(
+            (c: RankedWaitlistCandidate) => c.contactId === candidate && c.dispatchChannels.length > 0
+          )
+        )
+          return conflict;
+      } else if (candidate !== undefined) return conflict;
+      const latency = params.payload.claimLatencySec;
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: {
+          ...params.payload,
+          ...(typeof latency === "number" ? { slaWithin60sClaim: latency < 60 } : {}),
+        },
+      });
+    }
+  }
+  const repository = new ClaimRepository(
     "R18-F54",
     deps.prisma.alcalenSmartWaitlistBackfillF54,
     deps.prisma.alcalenUsageLedger
@@ -166,10 +212,10 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
       input.waitlistNodes && input.waitlistEdges
         ? { nodes: input.waitlistNodes, edges: input.waitlistEdges }
         : null,
-    computeDomainPayload: (input) => {
+    computeDomainPayload: (input, actor) => {
       const plan = rankWaitlistBackfillCandidates(
-        input.cancelledSlotId,
-        input.waitlistEntries,
+        JSON.stringify([actor.tenantId, input.cancelledSlotId]),
+        eligibleForChannel(input.waitlistEntries, input.r25BlastChannel),
         deps.signingSecret,
         input.claimLatencySec
       );
@@ -202,6 +248,7 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
 
 export {
   createSmartWaitlistBackfillPrismaRouteHandlers,
+  eligibleForChannel,
   rankWaitlistBackfillCandidates,
   smartWaitlistBackfillCreateSchema,
   smartWaitlistBackfillUpdateSchema,

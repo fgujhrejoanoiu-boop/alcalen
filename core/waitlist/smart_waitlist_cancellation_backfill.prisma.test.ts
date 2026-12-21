@@ -194,7 +194,7 @@ describe("R18-F54 Smart Waitlist & Cancellation Backfill", () => {
     expect(plan.atomicClaimLockToken).toMatch(/^[a-f0-9]{64}$/);
     expect(plan.slaWithin60sClaim).toBe(true);
     expect(plan.consentEnforced).toBe(true);
-    expect(plan.r38ScorerApplied).toBe(true);
+    expect(plan.r38ScorerApplied).toBe(false);
 
     const replay = rankWaitlistBackfillCandidates(
       "slot_cancelled_101",
@@ -263,7 +263,7 @@ describe("R18-F54 Smart Waitlist & Cancellation Backfill", () => {
     expect(parsedPayload.smsExcludedContactIds).toEqual(["cnt_beta"]);
     expect(parsedPayload.atomicClaimLockToken).toMatch(/^[a-f0-9]{64}$/);
     expect(parsedPayload.slaWithin60sClaim).toBe(true);
-    expect(parsedPayload.r38ScorerApplied).toBe(true);
+    expect(parsedPayload.r38ScorerApplied).toBe(false);
     expect(parsedPayload.consentEnforced).toBe(true);
     expect(parsedPayload.r03WebhookTopic).toBe("r03.waitlist.backfill.v1");
 
@@ -295,6 +295,20 @@ describe("R18-F54 Smart Waitlist & Cancellation Backfill", () => {
     );
     expect(conflict.status).toBe(409);
 
+    const claim = (version: number, contact: string) =>
+      handlers.PATCH(
+        new Request("https://alcalen.test/api/v2/alcalen/smart-waitlist-backfill", {
+          method: "PATCH",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify({
+            id: createdBody.data.id,
+            expectedVersion: version,
+            status: "CLAIMED",
+            claimedByContactId: contact,
+          }),
+        })
+      );
+    expect((await claim(1, "foreign")).status).toBe(409);
     const patched = await handlers.PATCH(
       new Request("https://alcalen.test/api/v2/alcalen/smart-waitlist-backfill", {
         method: "PATCH",
@@ -309,6 +323,7 @@ describe("R18-F54 Smart Waitlist & Cancellation Backfill", () => {
       })
     );
     expect(patched.status).toBe(200);
+    expect((await claim(2, "cnt_beta")).status).toBe(409);
 
     const listed = await handlers.GET(
       new Request("https://alcalen.test/api/v2/alcalen/smart-waitlist-backfill", {
