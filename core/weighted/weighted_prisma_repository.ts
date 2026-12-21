@@ -7,10 +7,8 @@ import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
-import {
-  createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
-} from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { createAlcalenFeatureRouteHandlers } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { HeldBookingRepository } from "../booking-holds/held-repository";
 import { reserveHosts } from "../booking-holds/lease";
 import { selectEligibleHost } from "./assignment";
 
@@ -41,7 +39,7 @@ const weightedRoutingUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PAUSED", "DEGRADED_FALLBACK"]).optional(),
-  slaTargetMs: z.number().int().min(10).max(60000).optional(),
+  slaTargetMs: z.never().optional(),
 });
 
 type WeightedRoutingCreateInput = z.infer<typeof weightedRoutingCreateSchema>;
@@ -62,7 +60,9 @@ interface WeightedPrismaDeps {
 }
 
 function createWeightedPrismaRouteHandlers(deps: WeightedPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  const repository = new HeldBookingRepository(
+    deps.transaction,
+    deps.signingSecret,
     "R18-F01",
     deps.prisma.alcalenCoreF01State,
     deps.prisma.alcalenUsageLedger

@@ -1,8 +1,8 @@
 import * as alias from "../../apps/web/app/api/v2/alcalen/weighted/route";
 import * as primary from "../../apps/web/app/api/v2/alcalen/weighted-round-robin-sla-routing/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F01",
   ["weighted-round-robin-sla-routing", primary],
   ["weighted", alias],
@@ -24,5 +24,11 @@ verifyFeatureRoutes(
       [{ hosts: [] }, 400],
       [{ poolName: "   " }, 400],
     ],
+  },
+  {
+    "requires a new selection when the SLA changes": async ({ create, patch }) => {
+      const saved = await create();
+      await patch(saved, { slaTargetMs: 75 }, 400);
+    },
   }
 );
