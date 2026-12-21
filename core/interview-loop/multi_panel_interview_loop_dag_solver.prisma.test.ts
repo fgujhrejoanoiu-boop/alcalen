@@ -249,7 +249,7 @@ describe("R18-F44 Multi-Panel Interview Loop DAG Solver Prisma Route Handlers", 
       new Request("https://alcalen.test/api/v2/alcalen/interview-loop-solver", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "SOLVED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
@@ -258,7 +258,7 @@ describe("R18-F44 Multi-Panel Interview Loop DAG Solver Prisma Route Handlers", 
       new Request("https://alcalen.test/api/v2/alcalen/interview-loop-solver", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "RELAXED_SUGGESTION" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchConflict.status).toBe(409);

@@ -42,7 +42,7 @@ const interviewLoopCreateSchema = z.object({
 const interviewLoopUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "SOLVED", "RELAXED_SUGGESTION", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   solveLatencyMs: z.number().min(0).max(5000).optional(),
 });
 
@@ -86,7 +86,24 @@ function solveInterviewLoop(
 }
 
 function createInterviewLoopSolverPrismaRouteHandlers(deps: InterviewLoopSolverPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const measurement = params.payload.solveLatencyMs;
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement < 400 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F44",
     deps.prisma.alcalenInterviewLoopPlanF44,
     deps.prisma.alcalenUsageLedger

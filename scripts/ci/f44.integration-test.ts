@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/interview-loop-solver/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/multi-panel-interview-loop-dag-solver/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F44",
   ["interview-loop-solver", primary],
   ["multi-panel-interview-loop-dag-solver", alias],
@@ -34,5 +35,19 @@ verifyFeatureRoutes(
         400,
       ],
     ],
+  },
+  {
+    "recomputes solveLatencyMs compliance without accepting unauthorized outcomes": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      await patch(row, { status: "SOLVED" }, 400);
+      await patch(row, { status: "RELAXED_SUGGESTION" }, 400);
+      const passing = await patch(row, { solveLatencyMs: 399 });
+      expect(JSON.parse(passing.payloadJson).slaCompliant).toBe(true);
+      const breached = await patch(passing, { solveLatencyMs: 400 });
+      expect(JSON.parse(breached.payloadJson).slaCompliant).toBe(false);
+    },
   }
 );
