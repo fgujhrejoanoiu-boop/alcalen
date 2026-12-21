@@ -26,7 +26,7 @@ const r38AiRouterCreateSchema = z.object({
 const r38AiRouterUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "COMPLETED", "BLOCKED_DLP", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "BLOCKED_DLP", "DEGRADED_FALLBACK"]).optional(),
 });
 
 type R38AiRouterCreateInput = z.infer<typeof r38AiRouterCreateSchema>;
@@ -126,7 +126,23 @@ function selectParetoModel(input: R38AiRouterCreateInput, degraded: boolean): st
 }
 
 function createR38AiRouterPrismaRouteHandlers(deps: R38AiRouterPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "BLOCKED_DLP")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "BLOCKED_DLP")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { blockedByDlp: true, selectedModel: null, promptHash: null },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F10",
     deps.prisma.alcalenAiF10State,
     deps.prisma.alcalenUsageLedger
