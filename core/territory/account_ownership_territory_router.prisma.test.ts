@@ -319,7 +319,7 @@ describe("R18-F42 Account-Ownership & Territory Router Prisma Route Suite", () =
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { ...bearer("tenant-ter-1", ["operator"]), "content-type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "SYNCED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 99, status: "ACTIVE" }),
       })
     );
     expect(conflictRes.status).toBe(409);
@@ -331,7 +331,7 @@ describe("R18-F42 Account-Ownership & Territory Router Prisma Route Suite", () =
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: created.data.version,
-          status: "SYNCED",
+          status: "ACTIVE",
           routeAccuracyPct: 99.95,
         }),
       })

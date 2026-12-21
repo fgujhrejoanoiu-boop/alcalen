@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/account-ownership-territory-router/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/territory-router/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F42",
   ["account-ownership-territory-router", primary],
   ["territory-router", alias],
@@ -25,5 +26,21 @@ verifyFeatureRoutes(
       [{ ownerAeId: "  " }, 400],
       [{ crmDeltaCursor: " " }, 400],
     ],
+  },
+  {
+    "binds the edited accuracy and preserves the opaque cursor digest": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "SYNCED" }, 400);
+      const changed = await patch(row, { routeAccuracyPct: 99.7 });
+      const value = JSON.parse(changed.payloadJson);
+      const prior = JSON.parse(row.payloadJson);
+      expect(value.slaCompliant).toBe(false);
+      expect(value.routeSignature).not.toBe(prior.routeSignature);
+      expect(value.crmDeltaCursorDigest).toBe(prior.crmDeltaCursorDigest);
+      expect(value.crmDeltaCursor).toBeUndefined();
+      expect(JSON.parse((await patch(changed, { routeAccuracyPct: 99.8 })).payloadJson).slaCompliant).toBe(
+        true
+      );
+    },
   }
 );

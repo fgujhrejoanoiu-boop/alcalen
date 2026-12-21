@@ -43,7 +43,7 @@ const territoryRouterCreateSchema = z.object({
 const territoryRouterUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "SYNCED", "REBALANCING", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "REBALANCING", "DEGRADED_FALLBACK"]).optional(),
   routeAccuracyPct: z.number().min(0).max(100).optional(),
 });
 
@@ -120,13 +120,20 @@ function resolveAccountTerritory(
   };
 }
 
-function buildTerritoryRouterPayload(
-  input: TerritoryRouterCreateInput,
+function signTerritory(
+  resolved: {
+    accountDomain: string;
+    geoRegion: string;
+    firmographicTier: string;
+    ownerAeId: string;
+    routeAccuracyPct: number;
+    territoryKey: string;
+    routingPriority: number;
+  },
+  crmDeltaCursorDigest: string,
   tenantId: string,
-  signingSecret: string,
-  degraded: boolean
-): Record<string, unknown> {
-  const resolved = resolveAccountTerritory(input);
+  signingSecret: string
+) {
   const canonicalEnvelope = JSON.stringify({
     tenantId,
     contractVersion: TERRITORY_ROUTER_CONTRACT_VERSION,
@@ -134,7 +141,7 @@ function buildTerritoryRouterPayload(
     geoRegion: resolved.geoRegion,
     firmographicTier: resolved.firmographicTier,
     ownerAeId: resolved.ownerAeId,
-    crmDeltaCursor: resolved.crmDeltaCursor,
+    crmDeltaCursorDigest,
     routeAccuracyPct: resolved.routeAccuracyPct,
     territoryKey: resolved.territoryKey,
     routingPriority: resolved.routingPriority,
@@ -142,15 +149,31 @@ function buildTerritoryRouterPayload(
   const territoryRuleDigest = createHash("sha256").update(canonicalEnvelope).digest("hex");
   const routeSignature = createHmac("sha256", signingSecret).update(territoryRuleDigest).digest("hex");
 
+  return { territoryRuleDigest, routeSignature };
+}
+function buildTerritoryRouterPayload(
+  input: TerritoryRouterCreateInput,
+  tenantId: string,
+  signingSecret: string,
+  degraded: boolean
+): Record<string, unknown> {
+  const resolved = resolveAccountTerritory(input);
+  const crmDeltaCursorDigest = createHmac("sha256", signingSecret)
+    .update(JSON.stringify([tenantId, resolved.crmDeltaCursor]))
+    .digest("hex");
+  const { territoryRuleDigest, routeSignature } = signTerritory(
+    resolved,
+    crmDeltaCursorDigest,
+    tenantId,
+    signingSecret
+  );
   return {
     contractVersion: TERRITORY_ROUTER_CONTRACT_VERSION,
     accountDomain: resolved.accountDomain,
     geoRegion: resolved.geoRegion,
     firmographicTier: resolved.firmographicTier,
     ownerAeId: resolved.ownerAeId,
-    crmDeltaCursorDigest: createHmac("sha256", signingSecret)
-      .update(JSON.stringify([tenantId, resolved.crmDeltaCursor]))
-      .digest("hex"),
+    crmDeltaCursorDigest,
     territoryKey: resolved.territoryKey,
     routingPriority: resolved.routingPriority,
     routeAccuracyPct: resolved.routeAccuracyPct,
@@ -163,7 +186,36 @@ function buildTerritoryRouterPayload(
 }
 
 function createTerritoryRouterPrismaRouteHandlers(deps: TerritoryRouterPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (typeof params.payload.routeAccuracyPct === "number") {
+        const prior = JSON.parse(row.payloadJson);
+        if (!prior.crmDeltaCursorDigest) return conflict;
+        const proof = signTerritory(
+          { ...prior, ...params.payload },
+          prior.crmDeltaCursorDigest,
+          params.tenantId,
+          deps.signingSecret
+        );
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            ...params.payload,
+            ...proof,
+            slaCompliant: params.payload.routeAccuracyPct >= TERRITORY_ROUTER_SLA_TARGET_ACCURACY_PCT,
+          },
+        });
+      }
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     TERRITORY_ROUTER_FEATURE_ID,
     deps.prisma.alcalenTerritoryRouteRuleF42,
     deps.prisma.alcalenUsageLedger
