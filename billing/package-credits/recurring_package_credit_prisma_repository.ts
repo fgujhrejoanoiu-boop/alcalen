@@ -11,22 +11,49 @@ import {
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
-const recurringPackageCreditCreateSchema = z.object({
-  packageId: z.string().min(1).max(128),
-  clientId: z.string().min(1).max(128),
-  totalCredits: z.number().int().min(1).max(10_000),
-  redeemedCredits: z.number().int().min(0).max(10_000).default(0),
-  requestedSessions: z.number().int().min(1).max(1_000),
-  rrule: z.string().min(5).max(256),
-  ianaTimezone: z.string().min(1).max(64).default("UTC"),
-  expiresAtIso: z.string().datetime().optional(),
-  r20InvoiceRef: z.string().min(1).max(128).default("r20_inv_default"),
-  r26ContactId: z.string().min(1).max(64).default("r26_contact_default"),
-  idempotencyKey: z.string().min(4).optional(),
-  seriesNodes: z.array(z.string()).optional(),
-  seriesEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
-
+const recurringPackageCreditCreateSchema = z
+  .object({
+    packageId: z.string().min(1).max(128),
+    clientId: z.string().min(1).max(128),
+    totalCredits: z.number().int().min(1).max(10_000),
+    redeemedCredits: z.number().int().min(0).max(10_000).default(0),
+    requestedSessions: z.number().int().min(1).max(1_000),
+    rrule: z.string().min(5).max(256),
+    ianaTimezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((zone) => {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: zone });
+          return !/^[+-]/.test(zone);
+        } catch {
+          return false;
+        }
+      }, "Unknown time zone")
+      .default("UTC"),
+    expiresAtIso: z.string().datetime().optional(),
+    r20InvoiceRef: z.string().min(1).max(128).default("r20_inv_default"),
+    r26ContactId: z.string().min(1).max(64).default("r26_contact_default"),
+    idempotencyKey: z.string().min(4).optional(),
+    seriesNodes: z.array(z.string()).optional(),
+    seriesEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((v) => {
+    if (v.redeemedCredits > v.totalCredits) return false;
+    const fields = new Map<string, string>();
+    for (const token of v.rrule.split(";")) {
+      const [name, value, ...other] = token.split("=");
+      if (!name || !value || other.length || fields.has(name)) return false;
+      fields.set(name, value);
+    }
+    const count = fields.get("COUNT");
+    return (
+      ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(fields.get("FREQ") ?? "") &&
+      (count === undefined || (!fields.has("UNTIL") && String(v.requestedSessions) === count))
+    );
+  }, "Invalid recurrence or credit totals");
 const recurringPackageCreditUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
