@@ -116,7 +116,12 @@ function createOooAutoReassignHandoffPrismaRouteHandlers(deps: OooAutoReassignHa
       const current = await this.findActiveById(params.tenantId, params.id);
       if (!current) return { updated: false, reason: "NOT_FOUND" } as const;
       const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (current.version !== params.expectedVersion) return conflict;
+      if (
+        current.version !== params.expectedVersion ||
+        current.status === "COMPLETED" ||
+        current.status === "CANCELLED"
+      )
+        return conflict;
       const prior = JSON.parse(current.payloadJson);
       const merged = oooAutoReassignHandoffCreateSchema.safeParse({ ...prior, ...params.payload });
       if (!merged.success) return conflict;
