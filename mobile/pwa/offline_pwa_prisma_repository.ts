@@ -24,25 +24,44 @@ const mutationActionSchema = z.enum(["upsert", "delete"]);
 const pendingMutationSchema = z.object({
   opId: z.string().min(1),
   entityId: z.string().min(1),
-  seq: z.number().int().min(0),
+  seq: z.number().int().safe().min(0),
   action: mutationActionSchema,
 });
 
-const offlinePwaCreateSchema = z.object({
-  deviceId: z.string().min(1),
-  storageEngine: storageEngineSchema,
-  lastSyncedSeq: z.number().int().min(0),
-  pendingMutations: z.array(pendingMutationSchema).default([]),
-  vapidPushEndpoint: z
-    .string()
-    .url()
-    .refine(isHttpsSafeUrl, "vapidPushEndpoint must be a safe HTTPS URL")
-    .optional(),
-  lighthousePwaScore: z.number().min(0).max(100).default(98),
-  idempotencyKey: z.string().min(4).optional(),
-  syncNodes: z.array(z.string()).optional(),
-  syncEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const offlinePwaCreateSchema = z
+  .object({
+    deviceId: z.string().min(1),
+    storageEngine: storageEngineSchema,
+    lastSyncedSeq: z.number().int().safe().min(0),
+    pendingMutations: z.array(pendingMutationSchema).max(1000).default([]),
+    vapidPushEndpoint: z
+      .string()
+      .url()
+      .refine(isHttpsSafeUrl, "vapidPushEndpoint must be a safe HTTPS URL")
+      .optional(),
+    lighthousePwaScore: z.number().min(0).max(100).default(98),
+    idempotencyKey: z.string().min(4).optional(),
+    syncNodes: z.array(z.string()).optional(),
+    syncEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine((input) => {
+    const mutations = input.pendingMutations.slice().sort((a, b) => a.seq - b.seq);
+    const seen = new Map<string, string>();
+    let next = input.lastSyncedSeq;
+    for (const mutation of mutations) {
+      const value = JSON.stringify([mutation.seq, mutation.entityId, mutation.action]);
+      const prior = seen.get(mutation.opId);
+      if (prior !== undefined) {
+        if (prior !== value) return false;
+        continue;
+      }
+      seen.set(mutation.opId, value);
+      if (mutation.seq <= input.lastSyncedSeq) continue;
+      if (mutation.seq !== next + 1) return false;
+      next = mutation.seq;
+    }
+    return true;
+  }, "Conflicting operation ID, duplicate sequence or missing operation");
 
 const offlinePwaUpdateSchema = z.object({
   id: z.string().min(1),
@@ -130,7 +149,7 @@ function reconcileOfflineMutations(
     acceptedOpIds: acceptedOps.map((op) => op.opId),
     staleOpIds,
     supersededOpIds,
-    effectiveOps: Array.from(latestByEntity.values()),
+    effectiveOps: Array.from(latestByEntity.values()).sort((a, b) => a.seq - b.seq),
     hasConflicts: supersededOpIds.length > 0,
   };
 }
@@ -160,7 +179,7 @@ function computePushFingerprint(
 ): string {
   const endpoint = input.vapidPushEndpoint ?? "none";
   return createHmac("sha256", signingSecret)
-    .update(`${tenantId}:${input.deviceId}:${endpoint}`)
+    .update(JSON.stringify([tenantId, input.deviceId, endpoint]))
     .digest("hex");
 }
 
@@ -181,7 +200,7 @@ function buildOfflinePwaPayload(
     storageEngine: input.storageEngine,
     lastSyncedSeq: input.lastSyncedSeq,
     vapidPushEnabled: input.vapidPushEndpoint !== undefined,
-    vapidPushEndpoint: input.vapidPushEndpoint ?? null,
+
     lighthousePwaScore: input.lighthousePwaScore,
     slaTargetLighthouseScore: SLA_TARGET_LIGHTHOUSE_SCORE,
     slaCompliant,
