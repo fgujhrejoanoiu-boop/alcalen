@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/ai-natural-language-rescheduler/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/ai-rescheduler/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F06",
   ["ai-natural-language-rescheduler", primary],
   ["ai-rescheduler", alias],
@@ -21,5 +22,19 @@ verifyFeatureRoutes(
       { from: "retrieve", to: "rank" },
     ],
   },
-  { invalid: [[{ timezone: "fake-tz" }, 400]], excluded: ["Move my Tuesday demo"] }
+  { invalid: [[{ timezone: "fake-tz" }, 400]], excluded: ["Move my Tuesday demo"] },
+  {
+    "cannot reschedule or revive a rejected proposal": async ({ create, patch }) => {
+      const saved = await create();
+      await patch(saved, { status: "RESCHEDULED" }, 400);
+      const rejected = await patch(saved, { status: "REJECTED" });
+      expect(JSON.parse(rejected.payloadJson)).toMatchObject({
+        approvalState: "REJECTED",
+        bestSlotIso: null,
+        rankedSlots: [],
+        candidateCount: 0,
+      });
+      await patch(rejected, { status: "ACTIVE" }, 409);
+    },
+  }
 );

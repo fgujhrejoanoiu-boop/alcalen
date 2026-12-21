@@ -118,7 +118,29 @@ function rankCandidateSlotsByRrf(slots: AiReschedulerCreateInput["candidateSlots
 }
 
 function createAiReschedulerPrismaRouteHandlers(deps: AiReschedulerPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REJECTED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REJECTED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            approvalState: "REJECTED",
+            rankedSlots: [],
+            candidateCount: 0,
+            bestSlotIso: null,
+            bestRrfScore: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F06",
     deps.prisma.alcalenCoreF06State,
     deps.prisma.alcalenUsageLedger
