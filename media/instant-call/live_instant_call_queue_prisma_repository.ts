@@ -12,7 +12,7 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const onlineRepSchema = z.object({
-  repId: z.string().min(1).max(64),
+  repId: z.string().trim().min(1).max(64),
   presenceState: z.enum(["ONLINE", "BUSY", "OFFLINE"]),
   activeCalls: z.number().int().min(0).max(50),
 });
@@ -20,7 +20,10 @@ const onlineRepSchema = z.object({
 const liveInstantCallQueueCreateSchema = z.object({
   leadId: z.string().min(1).max(128),
   r38QualificationScore: z.number().min(0).max(100),
-  onlineReps: z.array(onlineRepSchema).max(50),
+  onlineReps: z
+    .array(onlineRepSchema)
+    .max(50)
+    .refine((v) => new Set(v.map((rep) => rep.repId)).size === v.length, "Duplicate representative"),
   callConsentBannerAccepted: z.boolean(),
   connectLatencySec: z.number().min(0).max(300).default(8.4),
   pickupRatePct: z.number().min(0).max(100).default(74),
@@ -37,7 +40,7 @@ const liveInstantCallQueueUpdateSchema = z.object({
   status: z
     .enum(["ACTIVE", "RINGING", "CONNECTED", "SLOT_BOOK_FALLBACK", "COMPLETED", "CANCELLED"])
     .optional(),
-  callConsentBannerAccepted: z.boolean().optional(),
+  callConsentBannerAccepted: z.literal(false).optional(),
   connectLatencySec: z.number().min(0).max(300).optional(),
   pickupRatePct: z.number().min(0).max(100).optional(),
 });
@@ -124,7 +127,37 @@ function dispatchInstantCallQueue(input: {
 }
 
 function createLiveInstantCallQueuePrismaRouteHandlers(deps: LiveInstantCallQueuePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class CallRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const prior = await this.findActiveById(params.tenantId, params.id);
+      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (prior.version !== params.expectedVersion || prior.status === "CANCELLED") return conflict;
+      if (params.payload.callConsentBannerAccepted === false || params.status === "CANCELLED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          status: "CANCELLED",
+          payload: {
+            assignedRepId: null,
+            r27RoomId: null,
+            callConsentBannerAccepted: false,
+            callConsentBannerVerified: false,
+            queueAction: "CONSENT_REQUIRED",
+            fallbackSlotUrl: null,
+          },
+        });
+      const old = JSON.parse(prior.payloadJson);
+      if (
+        (params.status === "CONNECTED" || params.status === "RINGING") &&
+        (!old.callConsentBannerVerified || !old.assignedRepId)
+      )
+        return conflict;
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new CallRepository(
     "R18-F59",
     deps.prisma.alcalenLiveInstantCallQueueF59,
     deps.prisma.alcalenUsageLedger
