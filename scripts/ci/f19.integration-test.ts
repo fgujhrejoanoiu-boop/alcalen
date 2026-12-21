@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/onboarding-importer/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/zero-friction-importer-interactive-templates/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F19",
   ["onboarding-importer", primary],
   ["zero-friction-importer-interactive-templates", alias],
@@ -29,5 +30,24 @@ verifyFeatureRoutes(
       [{ timezone: "Fake/Invalid" }, 400],
       [{ completedSteps: ["x", "x"] }, 400],
     ],
+  },
+  {
+    "refuses dropped and repeated checkpoints, regression and premature completion": async ({
+      create,
+      patch,
+    }) => {
+      const saved = await create();
+      await patch(saved, { completedSteps: ["connect_provider"] }, 409);
+      await patch(saved, { completedSteps: ["x", " x "] }, 400);
+      await patch(saved, { stage: "DISCOVER" }, 409);
+      await patch(saved, { status: "COMPLETED" }, 409);
+      const done = await patch(saved, {
+        status: "COMPLETED",
+        stage: "ACTIVATED",
+        completedSteps: ["connect_provider", "select_templates", "preview", "activate"],
+      });
+      expect(JSON.parse(done.payloadJson)).toMatchObject({ completionPercent: 100, stage: "ACTIVATED" });
+      await patch(done, { status: "ACTIVE" }, 409);
+    },
   }
 );

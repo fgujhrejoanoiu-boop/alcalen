@@ -47,7 +47,7 @@ const onboardingImporterCreateSchema = z
       .optional(),
     sourceProvider: importSourceProviderSchema,
     stage: onboardingStageSchema.default("DISCOVER"),
-    completedSteps: z.array(z.string().trim().min(1)).max(20).default([]),
+    completedSteps: z.array(z.string().trim().min(1).max(128)).max(20).default([]),
     totalSteps: z.number().int().min(1).max(20).default(4),
     importedTemplates: z
       .array(importedTemplateSchema)
@@ -75,7 +75,11 @@ const onboardingImporterUpdateSchema = z.object({
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PAUSED", "COMPLETED", "DEGRADED_FALLBACK"]).optional(),
   stage: onboardingStageSchema.optional(),
-  completedSteps: z.array(z.string().min(1)).optional(),
+  completedSteps: z
+    .array(z.string().trim().min(1).max(128))
+    .max(20)
+    .refine((steps) => new Set(steps).size === steps.length)
+    .optional(),
   lcpMs: z.number().min(0).max(30000).optional(),
 });
 
@@ -247,7 +251,11 @@ class OnboardingRepository extends PrismaAlcalenStateRepository {
       .parse(prior.totalSteps ?? 4);
     const distinct = Array.from(new Set(steps));
     if (
+      current.status === "COMPLETED" ||
       distinct.length > total ||
+      (Array.isArray(prior.completedSteps) &&
+        prior.completedSteps.some((step: string) => !distinct.includes(step))) ||
+      (prior.stage && ONBOARDING_STAGES.indexOf(stage) < ONBOARDING_STAGES.indexOf(prior.stage)) ||
       (stage === "ACTIVATED" && distinct.length !== total) ||
       (params.status === "COMPLETED" && stage !== "ACTIVATED") ||
       (prior.stage === "ACTIVATED" && stage !== "ACTIVATED")
