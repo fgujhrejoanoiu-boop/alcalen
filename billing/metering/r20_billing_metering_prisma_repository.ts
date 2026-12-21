@@ -8,6 +8,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -18,9 +19,9 @@ const billingMeteringCreateSchema = z.object({
   billingWindow: windowSchema,
   source: z.enum(["preview", "ledger"]).default("preview"),
   meterName: z.string().min(2).max(128),
-  includedUnits: z.number().int().min(0),
-  consumedUnits: z.number().int().min(0),
-  overageUnitPriceCents: z.number().int().min(0).default(5),
+  includedUnits: z.number().int().min(0).max(1e9),
+  consumedUnits: z.number().int().min(0).max(1e9),
+  overageUnitPriceCents: z.number().int().min(0).max(1e6).default(5),
   stripeCustomerId: z.string().min(4).optional(),
   idempotencyKey: z.string().min(4).optional(),
   billingNodes: z.array(z.string()).optional(),
@@ -30,8 +31,8 @@ const billingMeteringCreateSchema = z.object({
 const billingMeteringUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "OVERAGE_ALERT", "INVOICED", "DEGRADED_FALLBACK"]).optional(),
-  consumedUnits: z.number().int().min(0).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
+  consumedUnits: z.never().optional(),
 });
 
 type BillingMeteringCreateInput = z.infer<typeof billingMeteringCreateSchema>;
@@ -70,7 +71,29 @@ function evaluateUsageEntitlement(input: BillingMeteringCreateInput): {
 }
 
 function createBillingMeteringPrismaRouteHandlers(deps: BillingMeteringPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class EntitlementRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const out = await super.createOrDeduplicate(params);
+      if (out.deduplicated && params.prepare && JSON.parse(out.record.payloadJson).source === "ledger") {
+        const previous = JSON.parse(out.record.payloadJson);
+        const current = await params.prepare();
+        if (
+          previous.planTier !== current.planTier ||
+          previous.includedUnits !== current.includedUnits ||
+          previous.overageUnitPriceCents !== current.overageUnitPriceCents
+        )
+          throw new AlcalenDomainInvariantError(
+            409,
+            "METER_POLICY_CHANGED",
+            "Plan changed. Request a fresh measurement."
+          );
+      }
+      return out;
+    }
+  }
+  const repository = new EntitlementRepository(
     "R18-F20",
     deps.prisma.alcalenBillingEntitlementF20,
     deps.prisma.alcalenUsageLedger

@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { prisma } from "@calcom/prisma";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
+import { POST } from "../../apps/web/app/api/v2/alcalen/billing-metering/route";
 import { measureLedger, utcWindow } from "../../billing/metering/ledger";
 
 beforeAll(() => {
@@ -63,6 +65,43 @@ it("counts unsampled tenant usage with the subscribed plan and blocks mid-cycle 
   }
   const read = () => prisma.$transaction((tx) => measureLedger(tx, actor, window, "routes"));
   expect(await read()).toMatchObject({ consumedUnits: 3, includedUnits: 2, planTier: "TEAM" });
+  const secret = randomBytes(32).toString("hex");
+  vi.stubEnv("ALCALEN_SIGNING_SECRET", secret);
+  const token = issueAlcalenBearerToken(
+    { tenantId: actor.tenantId, sub: actor.actorId, roles: ["admin"] },
+    secret
+  );
+  const key = randomUUID();
+  const replay = () =>
+    POST(
+      new Request("https://calendar.example.invalid/api/v2/alcalen/billing-metering", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+          "idempotency-key": key,
+        },
+        body: JSON.stringify({
+          source: "ledger",
+          billingWindow: window,
+          planTier: "FREE",
+          meterName: "routes",
+          consumedUnits: 0,
+          includedUnits: 100,
+        }),
+      })
+    );
+  const original = await replay();
+  expect(original.status).toBe(201);
+  expect(JSON.parse((await original.json()).data.payloadJson)).toMatchObject({
+    source: "ledger",
+    planTier: "TEAM",
+    consumedUnits: 3,
+    includedUnits: 2,
+    overageCents: 5,
+  });
+  expect((await replay()).status).toBe(200);
   await prisma.teamBilling.update({ where: { id: sub.id }, data: { status: "canceled" } });
   await expect(read()).rejects.toMatchObject({ status: 403 });
+  expect((await replay()).status).toBe(403);
 });

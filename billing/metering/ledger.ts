@@ -65,9 +65,11 @@ async function measureLedger(
   const rules = Object.hasOwn(policy, sub.planName) ? policy[sub.planName] : null;
   if (!rules || !Object.hasOwn(rules, meter)) denied();
   const rule = rules[meter];
+  if (rule.featureId === "R18-F20") denied();
   const period = utcWindow(window);
   if (period.gte > now || (sub.subscriptionStart && period.lt <= sub.subscriptionStart)) denied();
   if (sub.subscriptionStart && period.gte < sub.subscriptionStart) period.gte = sub.subscriptionStart;
+  if (period.lt > now) period.lt = now;
   const aggregate = await tx.alcalenUsageLedger.aggregate({
     where: { tenantId: actor.tenantId, featureId: rule.featureId, createdAt: period },
     _sum: { unitsConsumed: true },
@@ -77,17 +79,21 @@ async function measureLedger(
     throw Error("Meter overflow");
   const activeHosts = await tx.booking.groupBy({
     by: ["userId"],
-    where: { eventType: { teamId }, userId: { not: null }, status: "ACCEPTED", startTime: period },
+    where: {
+      eventType: { teamId },
+      userId: { not: null },
+      user: { locked: false, teams: { some: { teamId, accepted: true } } },
+      status: "ACCEPTED",
+      startTime: period,
+    },
   });
-  const provisioned = await tx.membership.count({
-    where: { teamId, accepted: true, user: { locked: false } },
-  });
+
   return {
     planTier: rule.tier,
     includedUnits: rule.includedUnits,
     overageUnitPriceCents: rule.overageUnitPriceCents,
     consumedUnits,
-    activeSeatEstimate: Math.min(provisioned, activeHosts.length),
+    activeSeatEstimate: activeHosts.length,
     billingWindow: window,
     meterName: meter,
   };
