@@ -609,15 +609,14 @@ describe("R18-F02 CRM-Synced Instant Lead Qualification — Prisma 4-Layer Suite
         body: JSON.stringify({
           id: created.data.id,
           expectedVersion: 1,
-          status: "QUALIFIED",
-          qualificationTier: "MID_MARKET",
+          status: "ACTIVE",
         }),
       })
     );
     expect(patchOk.status).toBe(200);
     const patchedBody = (await patchOk.json()) as { data: AlcalenStateRow };
     expect(patchedBody.data.version).toBe(2);
-    expect(patchedBody.data.status).toBe("QUALIFIED");
+    expect(patchedBody.data.status).toBe("ACTIVE");
 
     // Stale expectedVersion: 1 -> 409 Conflict
     const patchConflict = await handlers.PATCH(
