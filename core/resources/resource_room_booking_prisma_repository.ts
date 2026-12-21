@@ -12,10 +12,13 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const roomCandidateSchema = z.object({
-  roomId: z.string().min(1).max(64),
+  roomId: z.string().trim().min(1).max(64),
   capacity: z.number().int().min(1).max(500),
   equipmentTags: z.array(z.string().min(1).max(64)).max(30),
-  availableSlotIds: z.array(z.string().min(1).max(64)).max(100),
+  availableSlotIds: z
+    .array(z.string().trim().min(1).max(64))
+    .max(100)
+    .refine((v) => new Set(v).size === v.length, "Duplicate slot"),
 });
 
 const resourceBookingCreateSchema = z.object({
@@ -24,9 +27,13 @@ const resourceBookingCreateSchema = z.object({
   attendeeCount: z.number().int().min(1).max(500),
   requiredEquipment: z.array(z.string().min(1).max(64)).max(30),
   staffAvailableSlotIds: z.array(z.string().min(1).max(64)).min(1).max(100),
-  rooms: z.array(roomCandidateSchema).min(1).max(50),
+  rooms: z
+    .array(roomCandidateSchema)
+    .min(1)
+    .max(50)
+    .refine((v) => new Set(v.map((r) => r.roomId)).size === v.length, "Duplicate room"),
   useR38OptimalRoomFit: z.boolean().default(true),
-  r22RebacChecked: z.boolean().default(true),
+  r22RebacChecked: z.literal(false).default(false),
   r03EventTopic: z.string().min(1).max(128).default("r03.resource_booking.confirmed.v1"),
   idempotencyKey: z.string().min(4).optional(),
   resourceNodes: z.array(z.string()).optional(),
@@ -36,8 +43,8 @@ const resourceBookingCreateSchema = z.object({
 const resourceBookingUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "LOCKED", "RELEASED", "DEGRADED_FALLBACK"]).optional(),
-  r22RebacChecked: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "RELEASED", "DEGRADED_FALLBACK"]).optional(),
+  r22RebacChecked: z.never().optional(),
 });
 
 type RoomCandidateInput = z.infer<typeof roomCandidateSchema>;
@@ -142,7 +149,7 @@ function createResourceRoomBookingPrismaRouteHandlers(deps: ResourceRoomBookingP
       input.resourceNodes && input.resourceEdges
         ? { nodes: input.resourceNodes, edges: input.resourceEdges }
         : null,
-    computeDomainPayload: (input) => {
+    computeDomainPayload: (input, actor) => {
       const intersection = solveOptimalResourceIntersection({
         attendeeCount: input.attendeeCount,
         requiredEquipment: input.requiredEquipment,
@@ -152,7 +159,13 @@ function createResourceRoomBookingPrismaRouteHandlers(deps: ResourceRoomBookingP
       });
       const graphDigest = createHash("sha256")
         .update(
-          `${input.locationId}|${input.rebacLocationPolicyId}|${intersection.selectedRoomId ?? "none"}|${intersection.selectedSlotId ?? "none"}`
+          JSON.stringify([
+            actor.tenantId,
+            input.locationId,
+            input.rebacLocationPolicyId,
+            intersection.selectedRoomId,
+            intersection.selectedSlotId,
+          ])
         )
         .digest("hex");
 

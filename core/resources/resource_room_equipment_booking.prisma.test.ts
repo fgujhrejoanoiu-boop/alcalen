@@ -236,7 +236,7 @@ describe("R18-F47 Resource, Room & Equipment Booking", () => {
     };
     expect(payload.selectedRoomId).toBe("studio_b");
     expect(payload.conflictFree100Pct).toBe(true);
-    expect(payload.r22RebacChecked).toBe(true);
+    expect(payload.r22RebacChecked).toBe(false);
 
     const dedup = await handlers.POST(
       new Request("https://alcalen.test/api/v2/alcalen/resource-booking", {
@@ -269,7 +269,7 @@ describe("R18-F47 Resource, Room & Equipment Booking", () => {
       new Request("https://alcalen.test/api/v2/alcalen/resource-booking", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 5, status: "LOCKED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 5, status: "RELEASED" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -278,7 +278,7 @@ describe("R18-F47 Resource, Room & Equipment Booking", () => {
       new Request("https://alcalen.test/api/v2/alcalen/resource-booking", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "LOCKED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "RELEASED" }),
       })
     );
     expect(patched.status).toBe(200);
