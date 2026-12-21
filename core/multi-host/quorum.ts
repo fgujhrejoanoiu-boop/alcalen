@@ -52,7 +52,7 @@ function evaluateQuorum(available: string[], quorum: number, constraints?: z.inf
     )
     .sort((a, b) => a.capacity - b.capacity || a.roomId.localeCompare(b.roomId, "en"))[0];
   const votes = constraints?.votes.filter((v) => v.vote === "yes").length ?? 0;
-  const hosts = [...new Set([...required, ...available])].slice(0, Math.max(required.length, quorum));
+  const hosts = Array.from(new Set([...required, ...available])).slice(0, Math.max(required.length, quorum));
   const ok =
     hosts.length >= quorum &&
     required.every((id) => available.includes(id)) &&
