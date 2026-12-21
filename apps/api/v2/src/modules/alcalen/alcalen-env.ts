@@ -1,7 +1,10 @@
+import { env as runtimeEnv } from "node:process";
 import { z } from "zod";
 
 const alcalenEnvSchema = z.object({
-  ALCALEN_SIGNING_SECRET: z.string().min(32, "ALCALEN_SIGNING_SECRET must be at least 32 characters"),
+  ALCALEN_SIGNING_SECRET: z
+    .string()
+    .refine((value) => value.trim().length >= 32, "ALCALEN_SIGNING_SECRET must be at least 32 characters"),
   CALENDSO_ENCRYPTION_KEY: z
     .string()
     .min(32, "CALENDSO_ENCRYPTION_KEY must be at least 32 characters")
@@ -28,9 +31,11 @@ class AlcalenEnvError extends Error {
  * Fails closed when signing secrets are absent or weak; never falls back to hardcoded secrets.
  */
 function loadAlcalenEnv(source: Record<string, string | undefined>): AlcalenEnvConfig {
-  const signingCandidate = source.ALCALEN_SIGNING_SECRET ?? source.CALENDSO_ENCRYPTION_KEY;
+  if (source.ALCALEN_SIGNING_SECRET && source.ALCALEN_SIGNING_SECRET === source.CALENDSO_ENCRYPTION_KEY) {
+    throw new AlcalenEnvError("Use a dedicated signing key separate from CALENDSO_ENCRYPTION_KEY");
+  }
   const parsed = alcalenEnvSchema.safeParse({
-    ALCALEN_SIGNING_SECRET: signingCandidate,
+    ALCALEN_SIGNING_SECRET: source.ALCALEN_SIGNING_SECRET,
     CALENDSO_ENCRYPTION_KEY: source.CALENDSO_ENCRYPTION_KEY,
     ALCALEN_DEFAULT_RATE_LIMIT_RPM: source.ALCALEN_DEFAULT_RATE_LIMIT_RPM,
     ALCALEN_CIRCUIT_FAILURE_THRESHOLD: source.ALCALEN_CIRCUIT_FAILURE_THRESHOLD,
@@ -48,3 +53,5 @@ function loadAlcalenEnv(source: Record<string, string | undefined>): AlcalenEnvC
 
 export { AlcalenEnvError, alcalenEnvSchema, loadAlcalenEnv };
 export type { AlcalenEnvConfig };
+
+export { runtimeEnv };

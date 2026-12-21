@@ -29,8 +29,23 @@ const candidateSlotSchema = z.object({
 
 const focusTimeClusteringCreateSchema = z.object({
   ownerUserId: z.string().min(1).max(128),
-  protectedFocusBlocks: z.array(protectedFocusBlockSchema).min(1).max(50),
-  candidateSlots: z.array(candidateSlotSchema).min(1).max(100),
+  protectedFocusBlocks: z
+    .array(protectedFocusBlockSchema)
+    .min(1)
+    .max(50)
+    .refine((v) => {
+      const ordered = v.slice().sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startHour - b.startHour);
+      return ordered.every(
+        (block, i) =>
+          block.startHour < block.endHour &&
+          (!i || block.dayOfWeek !== ordered[i - 1].dayOfWeek || ordered[i - 1].endHour <= block.startHour)
+      );
+    }, "Invalid or overlapping focus blocks"),
+  candidateSlots: z
+    .array(candidateSlotSchema)
+    .min(1)
+    .max(100)
+    .refine((v) => new Set(v.map((s) => s.slotId)).size === v.length, "Duplicate slot"),
   strictMode: z.boolean().default(true),
   r38ProtectorEnabled: z.boolean().default(true),
   r07FocusMetricKey: z.string().min(1).max(128).default("r07_focus_hours_saved"),
