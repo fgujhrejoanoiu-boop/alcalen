@@ -251,7 +251,7 @@ describe("R18-F26 R25 Branded Email Edge & Inbound Reply Pipe Prisma Route Suite
       brandDomain: "mail.acme.example",
       signingSecret: SECRET,
     });
-    expect(payload.contractVersion).toBe("contracts.download.rpc.v1");
+    expect(payload.contractVersion).toBe("contracts.mail.r25.v1");
     expect(payload.dkim.selector).toBe("alcalen-k1");
     expect(payload.dkim.algorithm).toBe("hmac-sha256");
     expect(payload.dkim.canonicalHeaderDigest).toMatch(/^[a-f0-9]{64}$/);

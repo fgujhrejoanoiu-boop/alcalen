@@ -16,7 +16,7 @@ import {
 const FEATURE_ID = "R18-F26";
 const EVENT_TYPE = "com.meridian.r18.r25_branded_email_edge_inbound_reply_pipe.v1";
 const ROUTE_PATH = "/api/v2/alcalen/r25-branded-email-edge-inbound-reply-pipe";
-const CONTRACT_VERSION = "contracts.download.rpc.v1";
+const CONTRACT_VERSION = "contracts.mail.r25.v1";
 const SLA_TARGET_ENQUEUE_MS = 120;
 
 const mtaStsModeSchema = z.enum(["enforce", "testing", "none"]);
@@ -26,19 +26,41 @@ function sanitizeEmailSubject(subject: string): string {
   return subject.replace(/[\r\n]+/g, " ").trim();
 }
 
-const r25EmailEdgeCreateSchema = z.object({
-  brandDomain: z.string().min(3),
-  threadId: z.string().min(2),
-  fromAddress: z.string().email(),
-  toAddress: z.string().email(),
-  subject: z.string().min(1).transform(sanitizeEmailSubject),
-  dkimSelector: z.string().min(1).default("alcalen-s1"),
-  mtaStsMode: mtaStsModeSchema.default("enforce"),
-  enqueueLatencyMs: z.number().min(0),
-  idempotencyKey: z.string().min(4).optional(),
-  relayNodes: z.array(z.string()).optional(),
-  relayEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
-});
+const r25EmailEdgeCreateSchema = z
+  .object({
+    brandDomain: z
+      .string()
+      .toLowerCase()
+      .min(3)
+      .max(253)
+      .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
+    threadId: z.string().regex(/^[a-zA-Z0-9_-]{2,33}$/),
+    fromAddress: z.string().email(),
+    toAddress: z.string().email(),
+    subject: z
+      .string()
+      .min(1)
+      .max(250)
+      .refine(
+        (v) =>
+          v.trim().length > 0 && Array.from(v).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127),
+        "Header contains invalid characters"
+      )
+      .transform(sanitizeEmailSubject),
+    dkimSelector: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,63}$/)
+      .default("alcalen-s1"),
+    mtaStsMode: mtaStsModeSchema.default("enforce"),
+    enqueueLatencyMs: z.number().min(0),
+    idempotencyKey: z.string().min(4).optional(),
+    relayNodes: z.array(z.string()).optional(),
+    relayEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
+  })
+  .refine(
+    (v) => v.fromAddress.split("@").at(-1)?.toLowerCase() === v.brandDomain,
+    "Sender must match the brand domain"
+  );
 
 const r25EmailEdgeUpdateSchema = z.object({
   id: z.string().min(1),
@@ -77,7 +99,7 @@ function signInboundReplyToken(params: {
   brandDomain: string;
   signingSecret: string;
 }): InboundReplyTokenResult {
-  const canonical = `${params.tenantId}:${params.threadId}:${params.brandDomain}`;
+  const canonical = JSON.stringify(["r25.inbound.v1", params.tenantId, params.threadId, params.brandDomain]);
   const hmacSignature = hmacSha256Hex(canonical, params.signingSecret).slice(0, 24);
   const replyToAddress = `reply+${params.threadId}.${hmacSignature}@${params.brandDomain}`;
   return {
@@ -95,7 +117,7 @@ function verifyInboundReplyToken(params: {
   hmacSignature: string;
   signingSecret: string;
 }): boolean {
-  const canonical = `${params.tenantId}:${params.threadId}:${params.brandDomain}`;
+  const canonical = JSON.stringify(["r25.inbound.v1", params.tenantId, params.threadId, params.brandDomain]);
   const normalized = params.hmacSignature.trim().toLowerCase();
   if (normalized.length === 24) {
     const expectedFull = hmacSha256Hex(canonical, params.signingSecret);
