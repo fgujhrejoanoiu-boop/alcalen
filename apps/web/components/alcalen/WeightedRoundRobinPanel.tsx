@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import type {
@@ -8,6 +7,14 @@ import type {
   WeightedRoutingStatus,
 } from "../../../../core/weighted/weighted_round_robin_sla_routing_schema";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import {
+  BookingWorkspace,
+  field,
+  hostIds,
+  InputField,
+  optionalBooking,
+  type TeamScope,
+} from "./BookingWorkspace";
 
 const WEIGHTED_ROUTING_ENDPOINT = "/api/v2/alcalen/weighted-round-robin-sla-routing";
 
@@ -503,6 +510,57 @@ function WeightedRoundRobinPanel(props: WeightedRoundRobinPanelProps): ReactElem
   );
 }
 
+function WeightedRoundRobinPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "weighted",
+        title: "Host routing",
+        description:
+          "Leave the booking UID empty for a preview. A linked request reserves an available host for up to two minutes.",
+        submit: "Evaluate routing",
+        fields: (
+          <>
+            <InputField label="Pool name" name="pool" minLength={2} maxLength={120} />
+            <InputField label="Host IDs, comma-separated" name="hosts" />
+            <InputField label="Host response times in ms, in order" name="times" />
+            <InputField label="Target response time in ms" name="target" type="number" min={10} max={60000} />
+            <InputField label="Booking UID" name="bookingUid" maxLength={128} required={false} />
+          </>
+        ),
+        payload(form) {
+          const ids = hostIds(form);
+          const times = field(form, "times").split(",").map(Number);
+          if (
+            times.length !== ids.length ||
+            times.some((value) => !Number.isInteger(value) || value < 10 || value > 60000)
+          )
+            throw Error("Enter one response time from 10 to 60000 ms per host.");
+          return {
+            ...optionalBooking(form),
+            poolName: field(form, "pool"),
+            hosts: ids.map((hostId, i) => ({ hostId, weight: 1, slaResponseMs: times[i] })),
+            slaTargetMs: Number(field(form, "target")),
+          };
+        },
+        summary: (data) =>
+          String(data.poolName) +
+          " · " +
+          (data.selectedHostId ? "Host " + String(data.selectedHostId) : "No eligible host") +
+          (data.reservation === "held" ? " · Hold expires " + String(data.holdExpiresAt) : " · Preview"),
+        edit: (item) =>
+          item.config.reservation === "held"
+            ? null
+            : {
+                label: item.status === "PAUSED" ? "Resume" : "Pause",
+                changes: { status: item.status === "PAUSED" ? "ACTIVE" : "PAUSED" },
+              },
+        removeLabel: "Remove or release",
+      }}
+    />
+  );
+}
 export {
   WEIGHTED_ROUTING_ENDPOINT,
   WeightedRoundRobinPanel,
@@ -512,3 +570,5 @@ export {
   reduceWeightedRoutingState,
 };
 export type { WeightedPanelAction, WeightedPanelUiState, WeightedRoundRobinPanelProps };
+
+export { WeightedRoundRobinPanelWorkspace };
