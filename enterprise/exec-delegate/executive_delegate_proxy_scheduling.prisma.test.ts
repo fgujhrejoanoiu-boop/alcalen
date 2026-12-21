@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -173,6 +173,22 @@ function bearerHeader(tenantId: string, role: "admin" | "operator" = "admin"): s
   return `Bearer ${issueAlcalenBearerToken({ sub: "usr_f60", tenantId, roles: [role] }, SECRET)}`;
 }
 
+beforeEach(() => {
+  vi.stubEnv(
+    "ALCALEN_DELEGATE_GRANTS",
+    JSON.stringify([
+      {
+        tenantId: "tenant_exec_a",
+        actorId: "usr_f60",
+        executive: "exec_cfo_01",
+        delegate: "ea_alex_02",
+        tuple: "r22_tuple_cfo_02",
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ])
+  );
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F60 Executive Delegate & Proxy Scheduling", () => {
   it("enforces zero password sharing, 100% proxy audit, and instant token kill upon role revocation", () => {
     const active = evaluateExecDelegateProxy(
