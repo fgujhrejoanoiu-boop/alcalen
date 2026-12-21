@@ -85,7 +85,30 @@ function mergeStateVectors(
 }
 
 function createR11CrdtCollabPrismaRouteHandlers(deps: R11CrdtCollabPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "CLOSED") return conflict;
+      const measurement = params.payload.propagationLatencyMs;
+      if (params.status === "CLOSED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { activeEditorCount: 0, activeEditors: [] },
+        });
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement <= 40 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F22",
     deps.prisma.alcalenCollabCrdtSnapshotF22,
     deps.prisma.alcalenUsageLedger
