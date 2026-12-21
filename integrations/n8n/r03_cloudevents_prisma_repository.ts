@@ -167,7 +167,44 @@ function buildOutboxCloudEvent(params: {
 }
 
 function createR03CloudEventsPrismaRouteHandlers(deps: R03CloudEventsPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class OutboxRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const previous = JSON.parse(row.payloadJson);
+      const batch = previous.pollingBatch;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (
+        row.version !== params.expectedVersion ||
+        previous.outboxState === "DEAD_LETTER" ||
+        previous.outboxState === "DISPATCHED"
+      )
+        return conflict;
+      const requested = params.payload.outboxState ?? params.status;
+      if (params.status && params.payload.outboxState && params.status !== params.payload.outboxState)
+        return conflict;
+      const attempt = Number(params.payload.attempt ?? batch.attempt);
+      if (attempt < batch.attempt || attempt > batch.attempt + 1 || attempt > batch.maxAttempts)
+        return conflict;
+      const exhausted = attempt >= batch.maxAttempts || requested === "DEAD_LETTER";
+      if (params.payload.deadLetterReason !== undefined && !exhausted) return conflict;
+      const state = exhausted ? "DEAD_LETTER" : "ENQUEUED";
+      const delay = exhausted ? 0 : previous.retrySchedule[attempt - 1]?.delayMs;
+      if (!Number.isFinite(delay)) return conflict;
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: exhausted ? "DEAD_LETTER" : (params.status ?? state),
+        payload: {
+          outboxState: state,
+          pollingBatch: { ...batch, state, attempt, nextRetryDelayMs: delay },
+          deadLetterReason: params.payload.deadLetterReason ?? null,
+        },
+      });
+    }
+  }
+  const repository = new OutboxRepository(
     "R18-F13",
     deps.prisma.alcalenCloudeventsOutboxF13,
     deps.prisma.alcalenUsageLedger
