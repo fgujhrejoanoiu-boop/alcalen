@@ -1,12 +1,14 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch4PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -25,7 +27,7 @@ const r08E2eeVaultUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "KEY_ROTATING", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
-  keyVersion: z.number().int().min(1).max(1000).optional(),
+  keyVersion: z.never().optional(),
 });
 
 type R08E2eeVaultCreateInput = z.infer<typeof r08E2eeVaultCreateSchema>;
@@ -109,9 +111,18 @@ function createR08E2eeVaultPrismaRouteHandlers(deps: R08E2eeVaultPrismaDeps) {
     extractDag: (input) =>
       input.policyNodes && input.policyEdges ? { nodes: input.policyNodes, edges: input.policyEdges } : null,
     computeDomainPayload: (input, actor, degraded) => {
+      const vaultKey = runtimeEnv.ALCALEN_VAULT_KEY;
+      if (
+        degraded ||
+        !vaultKey ||
+        !/^[0-9a-f]{64}$/i.test(vaultKey) ||
+        vaultKey === deps.signingSecret ||
+        vaultKey === runtimeEnv.CALENDSO_ENCRYPTION_KEY
+      )
+        throw new AlcalenDomainInvariantError(403, "VAULT_UNAVAILABLE", "Dedicated vault key required");
       const envelope = encryptVaultEnvelope(
         input.plaintextSecret,
-        deps.signingSecret,
+        vaultKey,
         actor.tenantId,
         input.keyVersion
       );
@@ -121,7 +132,7 @@ function createR08E2eeVaultPrismaRouteHandlers(deps: R08E2eeVaultPrismaDeps) {
       return {
         contractVersion: "contracts.auth.rebac.grpc.v1",
         vaultScope: input.vaultScope,
-        zeroKnowledgeMode: true,
+        zeroKnowledgeMode: false,
         envelope,
         rebacRelation: input.rebacRelation,
         rebacDecisionProof: rebacProof,

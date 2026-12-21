@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { createDbAlcalenAuthResolver } from "../../apps/api/v2/src/modules/alcalen/alcalen-db-auth";
 import type {
@@ -174,6 +175,11 @@ function bearer(tenantId: string, roles: ("admin" | "operator" | "auditor")[]) {
   };
 }
 
+const vaultKey = randomBytes(32).toString("hex");
+beforeEach(() => {
+  vi.stubEnv("ALCALEN_VAULT_KEY", vaultKey);
+});
+afterEach(() => vi.unstubAllEnvs());
 describe("R18-F18 R08 Zero-Knowledge AES-256-GCM E2EE Vault Prisma Route Suite", () => {
   it("encrypts sensitive payloads with AES-256-GCM (zero plaintext stored), decrypts only for owning tenant, and enforces 409 + ledger", async () => {
     const { handlers, ledger } = createVaultHarness();
@@ -202,10 +208,11 @@ describe("R18-F18 R08 Zero-Knowledge AES-256-GCM E2EE Vault Prisma Route Suite",
       envelope: AesGcmEnvelope;
       zeroKnowledgeMode: boolean;
     };
-    expect(payload.zeroKnowledgeMode).toBe(true);
+    expect(payload.zeroKnowledgeMode).toBe(false);
+    expect(() => decryptVaultEnvelope(payload.envelope, SECRET, "tenant-e2ee")).toThrow();
     expect(payload.envelope.algorithm).toBe("aes-256-gcm");
-    expect(decryptVaultEnvelope(payload.envelope, SECRET, "tenant-e2ee")).toBe(secretNote);
-    expect(() => decryptVaultEnvelope(payload.envelope, SECRET, "tenant-evil")).toThrow();
+    expect(decryptVaultEnvelope(payload.envelope, vaultKey, "tenant-e2ee")).toBe(secretNote);
+    expect(() => decryptVaultEnvelope(payload.envelope, vaultKey, "tenant-evil")).toThrow();
 
     const conflict = await handlers.PATCH(
       new Request("https://app.alcalen.test/api/v2/alcalen/e2ee-vault", {
