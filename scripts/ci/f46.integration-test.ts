@@ -13,5 +13,12 @@ verifyFeatureRoutes(
     workerPoolShard: "pool-eu-02",
     webhookDeltaLatencyMs: 910,
     providerRateLimitHits: 0,
+  },
+  {
+    invalid: [
+      [{ retryAfterSec: 86401 }, 400],
+      [{ providerStatus: 600 }, 400],
+    ],
+    excluded: ["ews_secret_refresh_token_987654321"],
   }
 );
