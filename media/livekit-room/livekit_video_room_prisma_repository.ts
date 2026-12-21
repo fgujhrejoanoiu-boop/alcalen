@@ -32,10 +32,10 @@ const liveKitVideoRoomUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PAUSED", "FALLBACK_ACTIVE", "ENDED", "DEGRADED_FALLBACK"]).optional(),
-  r27Healthy: z.boolean().optional(),
+  r27Healthy: z.never().optional(),
   r04RecordingConsent: z.literal(false).optional(),
   r10TranscriptionEnabled: z.literal(false).optional(),
-  fallbackProvider: fallbackProviderSchema.optional(),
+  fallbackProvider: z.never().optional(),
 });
 
 type FallbackProvider = z.infer<typeof fallbackProviderSchema>;
@@ -137,6 +137,10 @@ function createLiveKitVideoRoomPrismaRouteHandlers(deps: LiveKitVideoRoomPrismaD
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
+      const prior = await this.findActiveById(params.tenantId, params.id);
+      if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (prior.status === "ENDED" || prior.version !== params.expectedVersion)
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
       if (
         params.payload.r04RecordingConsent === false ||
         params.payload.r10TranscriptionEnabled === false ||
@@ -149,6 +153,16 @@ function createLiveKitVideoRoomPrismaRouteHandlers(deps: LiveKitVideoRoomPrismaD
             r10TranscriptionEnabled: false,
             transcriptionActive: false,
             joinTokenAttestation: null,
+            roomConfigDigest: null,
+            ...(params.status === "ENDED"
+              ? {
+                  r04RecordingConsent: false,
+                  sipDialInActive: false,
+                  sipDialInEnabled: false,
+                  sipUri: null,
+                  activeProvider: null,
+                }
+              : {}),
           },
         });
       }
