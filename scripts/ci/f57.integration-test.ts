@@ -28,6 +28,18 @@ runDurabilityChecks(
     ],
   },
   {
+    "preserves local start times over spring forward before charging the series": async ({ create }) => {
+      const row = await create({ firstSessionIso: "2027-03-08T17:00:00Z" });
+      expect(JSON.parse(row.payloadJson)).toMatchObject({
+        scheduleState: "EXPANDED",
+        sessionStartTimes: [
+          "2027-03-08T17:00:00.000Z",
+          "2027-03-10T17:00:00.000Z",
+          "2027-03-15T16:00:00.000Z",
+          "2027-03-17T16:00:00.000Z",
+        ],
+      });
+    },
     "serializes competing debits and never credits a soft deletion": async ({
       secret,
       tenantId,

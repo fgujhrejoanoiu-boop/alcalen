@@ -1,4 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
+import { DateTime } from "luxon";
+import { RRule } from "rrule";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch12PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -20,6 +22,11 @@ const recurringPackageCreditCreateSchema = z
     redeemedCredits: z.number().int().min(0).max(10_000).default(0),
     requestedSessions: z.number().int().min(1).max(1_000),
     rrule: z.string().min(5).max(256),
+    firstSessionIso: z
+      .string()
+      .datetime({ precision: 0 })
+      .optional()
+      .or(z.string().datetime({ precision: 3 })),
     ianaTimezone: z
       .string()
       .trim()
@@ -48,6 +55,21 @@ const recurringPackageCreditCreateSchema = z
       const [name, value, ...other] = token.split("=");
       if (!name || !value || other.length || fields.has(name)) return false;
       fields.set(name, value);
+    }
+    if (v.firstSessionIso) {
+      if (!fields.has("COUNT")) return false;
+      for (const name of Array.from(fields.keys()))
+        if (!["COUNT", "FREQ", "BYDAY", "INTERVAL"].includes(name)) return false;
+      if (fields.has("INTERVAL") && !/^(?:[1-9]|1[0-2])$/.test(fields.get("INTERVAL") ?? "")) return false;
+      if (fields.has("BYDAY")) {
+        const days = (fields.get("BYDAY") ?? "").split(",");
+        if (
+          fields.get("FREQ") !== "WEEKLY" ||
+          days.length !== new Set(days).size ||
+          days.some((day) => !/^(MO|TU|WE|TH|FR|SA|SU)$/.test(day))
+        )
+          return false;
+      }
     }
     const count = fields.get("COUNT");
     return (
@@ -176,6 +198,40 @@ async function lockCreditHistory(
     Array<{ idempotencyKey: string; payloadJson: string }>
   >`SELECT "idempotencyKey","payloadJson" FROM "alcalen_recurring_package_credits_f57" WHERE "tenantId"=${tenantId} AND "payloadJson"::jsonb->>'packageId'=${packageId} AND "payloadJson"::jsonb->>'ledgerAction'='REDEEM_SERIES_SESSIONS'`;
 }
+function expandSessions(input: RecurringPackageCreditCreateInput) {
+  if (!input.firstSessionIso) return [];
+  const zone = input.ianaTimezone;
+  const first = DateTime.fromISO(input.firstSessionIso, { zone });
+  function invalid(): never {
+    throw new AlcalenDomainInvariantError(
+      422,
+      "INVALID_SESSION_WINDOW",
+      "Choose an unambiguous local start and a series within the package window"
+    );
+  }
+  if (!first.isValid || first.millisecond !== 0) return invalid();
+  // Enumerate wall-clock dates, then resolve each in the host zone. Never add a fixed UTC day across DST.
+  const dtstart = first.toUTC(0, { keepLocalTime: true }).toJSDate();
+  const rule = new RRule(
+    { ...RRule.parseString(input.rrule), dtstart, count: input.requestedSessions },
+    true
+  );
+  const dates = rule.all();
+  if (dates.length !== input.requestedSessions || dates[0].getTime() !== dtstart.getTime()) return invalid();
+  const expiry = input.expiresAtIso ? Date.parse(input.expiresAtIso) : Infinity;
+  return dates.map((date) => {
+    const wall = DateTime.fromJSDate(date, { zone: "UTC" });
+    const local = wall.setZone(zone, { keepLocalTime: true });
+    if (
+      !local.isValid ||
+      local.toUTC(0, { keepLocalTime: true }).toMillis() !== date.getTime() ||
+      local.getPossibleOffsets().length !== 1 ||
+      local.toMillis() >= expiry
+    )
+      return invalid();
+    return local.toJSDate().toISOString();
+  });
+}
 function creditRepository(deps: RecurringPackageCreditPrismaDeps) {
   class SeriesRepository extends PrismaAlcalenStateRepository {
     override async createOrDeduplicate(
@@ -248,7 +304,12 @@ function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageC
         expiresAtIso: input.expiresAtIso,
       });
       const expiresMarker = input.expiresAtIso ?? "NO_EXPIRY";
-      const canonical = [
+      const sessions = expandSessions(input);
+      const canonical = JSON.stringify([
+        "alcalen.package.v2",
+        input.r20InvoiceRef,
+        input.r26ContactId,
+        sessions,
         actor.tenantId,
         input.packageId,
         input.clientId,
@@ -259,7 +320,7 @@ function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageC
         evaluation.anchoredTimezone,
         expiresMarker,
         evaluation.ledgerAction,
-      ].join("|");
+      ]);
       const auditDigest = createHash("sha256").update(canonical).digest("hex");
       const ledgerAttestation = createHmac("sha256", deps.signingSecret).update(canonical).digest("hex");
 
@@ -282,6 +343,8 @@ function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageC
         ianaAnchorRuleApplied: evaluation.ianaAnchorRuleApplied,
         ledgerAction: evaluation.ledgerAction,
         auditDigest,
+        sessionStartTimes: sessions,
+        scheduleState: sessions.length ? "EXPANDED" : "UNSCHEDULED",
         ledgerAttestation,
       };
     },
@@ -289,6 +352,7 @@ function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageC
 }
 
 export {
+  expandSessions,
   lockCreditHistory,
   createRecurringPackageCreditPrismaRouteHandlers,
   evaluatePackageCreditLedger,
