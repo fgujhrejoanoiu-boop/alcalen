@@ -122,7 +122,29 @@ function buildAgenticMcpPayload(
 }
 
 function createAgenticSchedulingMcpPrismaRouteHandlers(deps: AgenticSchedulingMcpPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            capabilityScopes: [],
+            humanApprovalRequired: true,
+            executionMode: "REVOKED",
+            invocationDigest: null,
+            mcpReceiptSignature: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F69",
     deps.prisma.alcalenAgenticSchedulingMcpF69,
     deps.prisma.alcalenUsageLedger

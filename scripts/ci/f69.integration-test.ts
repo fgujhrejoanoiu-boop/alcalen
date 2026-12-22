@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/agentic-scheduling-mcp/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/mcp-server-for-agentic-scheduling/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F69",
   ["agentic-scheduling-mcp", primary],
   ["mcp-server-for-agentic-scheduling", alias],
@@ -21,5 +22,20 @@ verifyFeatureRoutes(
       [{ capabilityScopes: ["*"] }, 400],
       [{ capabilityScopes: ["bookings:write", "bookings:write"] }, 400],
     ],
+  },
+  {
+    "prevents reactivation after REVOKED": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { humanApprovalRequired: false }, 400);
+      const closed = await patch(row, { status: "REVOKED" });
+      expect(closed.status).toBe("REVOKED");
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        capabilityScopes: [],
+        humanApprovalRequired: true,
+        executionMode: "REVOKED",
+        mcpReceiptSignature: null,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );
