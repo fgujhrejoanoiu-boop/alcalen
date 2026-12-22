@@ -1,9 +1,14 @@
 import type { CalendarSubscriptionEventItem } from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionPort.interface";
-import type { ICalendarCacheEventRepository } from "@calcom/features/calendar-subscription/lib/cache/CalendarCacheEventRepository.interface";
 import logger from "@calcom/lib/logger";
 import type { CalendarCacheEvent, SelectedCalendar } from "@calcom/prisma/client";
+import type {
+  CachedEventChange,
+  ICalendarCacheEventRepository,
+} from "./CalendarCacheEventRepository.interface";
 
-const log = logger.getSubLogger({ prefix: ["CalendarCacheEventService"] });
+const log: ReturnType<typeof logger.getSubLogger> = logger.getSubLogger({
+  prefix: ["CalendarCacheEventService"],
+});
 
 /**
  * Service to handle calendar cache
@@ -27,12 +32,20 @@ export class CalendarCacheEventService {
     calendarSubscriptionEvents: CalendarSubscriptionEventItem[]
   ): Promise<void> {
     log.debug("handleEvents", { count: calendarSubscriptionEvents.length });
-    const toUpsert: Partial<CalendarCacheEvent>[] = [];
+    const toUpsert: CachedEventChange[] = [];
     const toDelete: Pick<CalendarCacheEvent, "externalId" | "selectedCalendarId">[] = [];
 
+    const revisions = new Map<string, CalendarSubscriptionEventItem>();
     for (const event of calendarSubscriptionEvents) {
+      if (!event.id) throw Error("Provider event has no ID");
+      const prior = revisions.get(event.id);
+      if (prior?.updatedAt && event.updatedAt && prior.updatedAt > event.updatedAt) continue;
+      revisions.set(event.id, event);
+    }
+    for (const event of revisions.values()) {
       // not storing free or cancelled events
       if (event.busy && event.status !== "cancelled") {
+        if (!event.start || !event.end || !(event.start < event.end)) throw Error("Invalid busy event range");
         toUpsert.push({
           externalId: event.id,
           selectedCalendarId: selectedCalendar.id,
@@ -62,10 +75,7 @@ export class CalendarCacheEventService {
       toUpsert: toUpsert.length,
       toDelete: toDelete.length,
     });
-    await Promise.all([
-      this.deps.calendarCacheEventRepository.deleteMany(toDelete),
-      this.deps.calendarCacheEventRepository.upsertMany(toUpsert),
-    ]);
+    await this.deps.calendarCacheEventRepository.upsertMany(toUpsert, toDelete);
   }
 
   /**

@@ -1,4 +1,6 @@
+import { prisma } from "@calcom/prisma";
 import { expect } from "vitest";
+import { computeAuditChecksum } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import * as primary from "../../apps/web/app/api/v2/alcalen/calendar-sync-engine/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/managed-calendar-sync-engine-caldav-ews/route";
 import { runDurabilityChecks } from "./feature-durability";
@@ -42,10 +44,41 @@ runDurabilityChecks(
       expect(updated.encryptedOAuth).toEqual(saved.encryptedOAuth);
       const paused = await patch(fresh, { status: "PAUSED" });
       await patch(paused, { syncCursor: "lost" }, 409);
+      await patch(paused, { status: "ACTIVE", syncCursor: "skipped" }, 409);
+      const resumed = await patch(paused, { status: "ACTIVE" });
+      await patch(resumed, { syncCursor: "next-after-resume" });
     },
     "re-authorization required prevents a cursor advance": async ({ create, patch }) => {
       const saved = await create({ providerStatus: 401 });
       await patch(saved, { syncCursor: "skip" }, 409);
+    },
+
+    "atomically purges sensitive data on direct deletion, retaining only a verifiable tombstone": async ({
+      create,
+      tenantId,
+      send,
+    }) => {
+      const row = await create();
+      const remove = () =>
+        send(
+          ["managed-calendar-sync-engine-caldav-ews", alias],
+          "DELETE",
+          undefined,
+          "?id=" + row.id + "&expectedVersion=" + row.version
+        );
+      const pair = await Promise.all([remove(), remove()]);
+      expect(pair.filter((r) => r.status === 200)).toHaveLength(1);
+      expect(pair.filter((r) => [409, 404].includes(r.status))).toHaveLength(1);
+      const where = { tenantId, id: row.id };
+      const result = await prisma.alcalenCalendarSyncConnectionF46.findFirstOrThrow({ where });
+      expect(result.deletedAt).toBeInstanceOf(Date);
+      expect(result.status).toBe("DELETED");
+      expect(JSON.parse(result.payloadJson)).toEqual({ purged: true });
+      const { version, status, payloadJson, idempotencyKey } = result;
+      expect(result.auditChecksum).toBe(
+        computeAuditChecksum({ featureId: "R18-F46", tenantId, idempotencyKey, status, version, payloadJson })
+      );
+      expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(2);
     },
   }
 );

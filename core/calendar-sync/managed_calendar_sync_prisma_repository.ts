@@ -8,8 +8,9 @@ import type {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
+  type PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { ErasingStateRepository } from "../booking-holds/erase";
 import { comparison, resolveDelta, retryPolicy } from "./conflicts";
 
 const managedCalendarSyncCreateSchema = z.object({
@@ -24,7 +25,7 @@ const managedCalendarSyncCreateSchema = z.object({
   providerRateLimitHits: z.number().int().min(0).max(50).default(0),
   r03WebhookTopic: z.string().min(1).max(128).default("r03.calendar.delta.v1"),
   r07TelemetryMetricKey: z.string().min(1).max(128).default("r07.cal_sync.delta_ms"),
-  syncCursor: z.string().min(1).max(256).default("cursor-initial"),
+  syncCursor: z.string().trim().min(1).max(256).default("cursor-initial"),
   idempotencyKey: z.string().min(4).optional(),
   syncNodes: z.array(z.string()).optional(),
   syncEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
@@ -112,7 +113,7 @@ function calendarDigest(tenantId: string, provider: string, email: string, shard
     .update(JSON.stringify([tenantId, provider, email.toLowerCase(), shard, cursor]))
     .digest("hex");
 }
-class SyncRepository extends PrismaAlcalenStateRepository {
+class SyncRepository extends ErasingStateRepository {
   override async updateWithOptimisticLock(
     params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
   ) {
@@ -134,7 +135,11 @@ class SyncRepository extends PrismaAlcalenStateRepository {
         : retryPolicy(current.providerStatus, current.retryAfterSec, hits);
     if (
       params.payload.syncCursor !== undefined &&
-      (paused || plan.adaptiveBackoffActive || (nextAction && nextAction.action !== "CONTINUE"))
+      (row.status === "PAUSED" ||
+        row.status === "DEGRADED_FALLBACK" ||
+        paused ||
+        plan.adaptiveBackoffActive ||
+        (nextAction && nextAction.action !== "CONTINUE"))
     )
       return conflict;
     return super.updateWithOptimisticLock({

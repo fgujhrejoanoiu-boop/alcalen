@@ -7,18 +7,28 @@ import type {
   CalendarCredential,
   CalendarSubscriptionEvent,
 } from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionPort.interface";
-import type { CalendarCacheEventService } from "@calcom/features/calendar-subscription/lib/cache/CalendarCacheEventService";
-import type { CalendarSyncService } from "@calcom/features/calendar-subscription/lib/sync/CalendarSyncService";
 import type { IFeatureRepository } from "@calcom/features/flags/repositories/PrismaFeatureRepository";
 import type { ITeamFeatureRepository } from "@calcom/features/flags/repositories/PrismaTeamFeatureRepository";
-import type { IUserFeatureRepository } from "@calcom/features/flags/repositories/PrismaUserFeatureRepository";
 import type { ISelectedCalendarRepository } from "@calcom/features/selectedCalendar/repositories/SelectedCalendarRepository.interface";
 import logger from "@calcom/lib/logger";
 import type { SelectedCalendar } from "@calcom/prisma/client";
 import { metrics } from "@sentry/nextjs";
+import type { CalendarCacheEventService } from "./cache/CalendarCacheEventService";
+import { checkpointCalendar } from "./sync/CalendarCheckpoint";
+import type { CalendarSyncService } from "./sync/CalendarSyncService";
 
-// biome-ignore lint/nursery/useExplicitType: logger type is inferred
-const log = logger.getSubLogger({ prefix: ["CalendarSubscriptionService"] });
+function featureState(enabled: boolean): "on" | "off" {
+  if (enabled) return "on";
+  return "off";
+}
+function errorDescription(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return "Unknown error";
+}
+
+const log: ReturnType<typeof logger.getSubLogger> = logger.getSubLogger({
+  prefix: ["CalendarSubscriptionService"],
+});
 
 export class CalendarSubscriptionService {
   static CALENDAR_SUBSCRIPTION_CACHE_FEATURE = "calendar-subscription-cache" as const;
@@ -28,15 +38,16 @@ export class CalendarSubscriptionService {
   constructor(
     private deps: {
       adapterFactory: AdapterFactory;
-      selectedCalendarRepository: ISelectedCalendarRepository;
-      featureRepository: IFeatureRepository;
-      teamFeatureRepository: ITeamFeatureRepository;
-      userFeatureRepository: IUserFeatureRepository & {
+      selectedCalendarRepository: Omit<ISelectedCalendarRepository, "updateSyncStatus">;
+      featureRepository: Pick<IFeatureRepository, "checkIfFeatureIsEnabledGlobally">;
+      teamFeatureRepository: Pick<ITeamFeatureRepository, "getTeamsWithFeatureEnabled">;
+      userFeatureRepository: {
         checkIfUserHasFeature: (userId: number, slug: string) => Promise<boolean>;
       };
-      calendarCacheEventService: CalendarCacheEventService;
-      calendarSyncService: CalendarSyncService;
-    }
+      calendarCacheEventService: Pick<CalendarCacheEventService, "handleEvents" | "cleanupCache">;
+      calendarSyncService: Pick<CalendarSyncService, "handleEvents">;
+    },
+    private readonly checkpoint: typeof checkpointCalendar = checkpointCalendar
   ) {}
 
   /**
@@ -140,8 +151,7 @@ export class CalendarSubscriptionService {
   /**
    * Process webhook
    */
-  // biome-ignore lint/complexity/noExcessiveLinesPerFunction: webhook processing requires multiple steps
-  async processWebhook(provider: CalendarSubscriptionProvider, request: Request) {
+  async processWebhook(provider: CalendarSubscriptionProvider, request: Request): Promise<null | undefined> {
     const startTime = performance.now();
     log.debug("processWebhook", { provider });
 
@@ -208,7 +218,7 @@ export class CalendarSubscriptionService {
       log.error("Webhook processing failed", {
         provider,
         durationMs,
-        error: error instanceof Error ? error.message : "Unknown error",
+        error: errorDescription(error),
       });
 
       throw error;
@@ -224,7 +234,6 @@ export class CalendarSubscriptionService {
    * - update sync
    * @returns Object with counts of events fetched, cached, and synced, plus propagation lag metrics
    */
-  // biome-ignore lint/complexity/noExcessiveLinesPerFunction: event processing requires multiple steps
   async processEvents(selectedCalendar: SelectedCalendar): Promise<{
     eventsFetched: number;
     eventsCached: number;
@@ -261,8 +270,8 @@ export class CalendarSubscriptionService {
       this.isCacheEnabledForUser(selectedCalendar.userId),
     ]);
 
-    if (!cacheEnabled && !syncEnabled) {
-      log.info("Cache and sync are globally disabled", {
+    if (!(cacheEnabled && cacheEnabledForUser) && !syncEnabled) {
+      log.info("No enabled consumer for this calendar", {
         channelId: selectedCalendar.channelId,
       });
       return result;
@@ -282,14 +291,11 @@ export class CalendarSubscriptionService {
       metrics.count("calendar.subscription.events.fetch.error", 1, {
         attributes: { provider: selectedCalendar.integration },
       });
-      await this.deps.selectedCalendarRepository.updateSyncStatus(selectedCalendar.id, {
-        syncErrorAt: new Date(),
-        syncErrorCount: { increment: 1 },
-      });
+      await this.checkpoint(selectedCalendar, { ok: false });
       throw err;
     }
 
-    if (!events?.items?.length) {
+    if (!events?.items || (!events.items.length && !events.syncToken)) {
       log.debug("No events fetched", { channelId: selectedCalendar.channelId });
       return result;
     }
@@ -315,38 +321,39 @@ export class CalendarSubscriptionService {
       });
     }
 
-    await this.deps.selectedCalendarRepository.updateSyncStatus(selectedCalendar.id, {
-      syncToken: events.syncToken || selectedCalendar.syncToken,
-      syncedAt: new Date(),
-      syncErrorAt: null,
-      syncErrorCount: 0,
-    });
+    try {
+      if (events.items.length && cacheEnabled && cacheEnabledForUser) {
+        log.debug("Caching events", { count: events.items.length });
+        await this.deps.calendarCacheEventService.handleEvents(selectedCalendar, events.items);
+        result.eventsCached = events.items.length;
 
-    if (cacheEnabled && cacheEnabledForUser) {
-      log.debug("Caching events", { count: events.items.length });
-      await this.deps.calendarCacheEventService.handleEvents(selectedCalendar, events.items);
-      result.eventsCached = events.items.length;
+        metrics.distribution("calendar.subscription.events.cached", events.items.length, {
+          attributes: { provider: selectedCalendar.integration },
+        });
+      }
 
-      metrics.distribution("calendar.subscription.events.cached", events.items.length, {
-        attributes: { provider: selectedCalendar.integration },
-      });
+      if (events.items.length && syncEnabled) {
+        log.debug("Syncing events", { count: events.items.length });
+        const applied = await this.deps.calendarSyncService.handleEvents(selectedCalendar, events.items);
+        if (applied === false) throw new Error("Calendar booking changes could not be applied");
+        result.eventsSynced = events.items.length;
+
+        metrics.distribution("calendar.subscription.events.synced", events.items.length, {
+          attributes: { provider: selectedCalendar.integration },
+        });
+      }
+    } catch (error) {
+      await this.checkpoint(selectedCalendar, { ok: false });
+      throw error;
     }
-
-    if (syncEnabled) {
-      log.debug("Syncing events", { count: events.items.length });
-      await this.deps.calendarSyncService.handleEvents(selectedCalendar, events.items);
-      result.eventsSynced = events.items.length;
-
-      metrics.distribution("calendar.subscription.events.synced", events.items.length, {
-        attributes: { provider: selectedCalendar.integration },
-      });
-    }
+    // Compare the original cursor and credential in the same write that acknowledges this page.
+    await this.checkpoint(selectedCalendar, { ok: true, syncToken: events.syncToken });
 
     metrics.distribution("calendar.subscription.processEvents.duration_ms", performance.now() - startTime, {
       attributes: {
         provider: selectedCalendar.integration,
-        cache: cacheEnabled && cacheEnabledForUser ? "on" : "off",
-        sync: syncEnabled ? "on" : "off",
+        cache: featureState(cacheEnabled && cacheEnabledForUser),
+        sync: featureState(syncEnabled),
       },
     });
 
@@ -391,8 +398,7 @@ export class CalendarSubscriptionService {
   /**
    * Subscribe periodically to new calendars
    */
-  // biome-ignore lint/nursery/useExplicitType: return type is void
-  async checkForNewSubscriptions() {
+  async checkForNewSubscriptions(): Promise<void> {
     if (!(await this.isCacheEnabled())) {
       return;
     }
@@ -450,18 +456,17 @@ export class CalendarSubscriptionService {
     }
     const credential = await getCredentialForSelectedCalendar(selectedCalendar);
     if (!credential) return null;
+    const key = credential.delegatedTo?.serviceAccountKey;
+    if (!key?.client_email) return { ...credential, delegatedTo: null };
     return {
       ...credential,
-      // biome-ignore lint/nursery/noTernary: conditional delegation credential mapping
-      delegatedTo: credential.delegatedTo?.serviceAccountKey?.client_email
-        ? {
-            serviceAccountKey: {
-              client_email: credential.delegatedTo.serviceAccountKey.client_email,
-              client_id: credential.delegatedTo.serviceAccountKey.client_id,
-              private_key: credential.delegatedTo.serviceAccountKey.private_key,
-            },
-          }
-        : null,
+      delegatedTo: {
+        serviceAccountKey: {
+          client_email: key.client_email,
+          client_id: key.client_id,
+          private_key: key.private_key,
+        },
+      },
     };
   }
 }
