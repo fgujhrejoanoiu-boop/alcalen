@@ -17,6 +17,21 @@ const intentId = z
   .string()
   .regex(/^pi_[a-zA-Z0-9_]{4,120}$/)
   .refine((id) => !/\d{13,19}/.test(id));
+const cardDetails = z.object({
+  card: z.object({ capture_before: z.number().int().positive().safe().optional() }).nullish(),
+});
+const chargeDetails = z.object({
+  object: z.literal("charge"),
+  payment_method_details: cardDetails.nullish(),
+});
+const captureNotice = chargeDetails.extend({
+  payment_intent: intentId,
+  amount,
+  currency: z.string().regex(/^[a-zA-Z]{3}$/),
+  paid: z.boolean(),
+  captured: z.boolean(),
+  status: z.string(),
+});
 const intent = z.object({
   id: intentId,
   object: z.literal("payment_intent"),
@@ -25,6 +40,7 @@ const intent = z.object({
   currency: z.string().length(3),
   amount_received: amount.optional(),
   amount_capturable: amount.optional(),
+  latest_charge: z.union([z.string(), chargeDetails]).nullish(),
 });
 const refund = z.object({
   object: z.literal("charge"),
@@ -43,6 +59,23 @@ function parseStripeEvent(raw: Buffer, signature: string, secret: string) {
   )
     throw Error("Invalid Stripe timestamp");
   const event = eventEnvelope.parse(webhook.constructEvent(raw, signature, secret, 300));
+  if (event.created > Math.floor(Date.now() / 1000) + 300) throw Error("Invalid provider clock");
+  if (event.type === "charge.updated") {
+    const notice = captureNotice.safeParse(event.data.object);
+    if (!notice.success || notice.data.captured || !notice.data.paid || notice.data.status !== "succeeded")
+      return null;
+    const captureBefore = notice.data.payment_method_details?.card?.capture_before;
+    if (!captureBefore) return null;
+    return {
+      ...event,
+      externalId: notice.data.payment_intent,
+      cents: notice.data.amount,
+      currency: notice.data.currency.toUpperCase(),
+      refunded: 0,
+      phase: "requires_capture" as const,
+      captureBefore,
+    };
+  }
   if (event.type === "charge.refunded") {
     const obj = refund.parse(event.data.object);
     if (obj.amount_refunded <= 0 || obj.amount_refunded > obj.amount) throw Error("Invalid refund");
@@ -53,6 +86,7 @@ function parseStripeEvent(raw: Buffer, signature: string, secret: string) {
       currency: obj.currency.toUpperCase(),
       refunded: obj.amount_refunded,
       phase: "refund" as const,
+      captureBefore: undefined,
     };
   }
   const phases = new Map([
@@ -76,6 +110,10 @@ function parseStripeEvent(raw: Buffer, signature: string, secret: string) {
     currency: obj.currency.toUpperCase(),
     refunded: 0,
     phase,
+    captureBefore:
+      phase === "requires_capture" && typeof obj.latest_charge === "object"
+        ? obj.latest_charge?.payment_method_details?.card?.capture_before
+        : undefined,
   };
 }
 type Callback = NonNullable<ReturnType<typeof parseStripeEvent>>;
@@ -116,6 +154,7 @@ async function reconcile(tx: PrismaTransaction, event: Callback) {
         event.currency,
         event.cents,
         event.refunded,
+        ...(event.captureBefore === undefined ? [] : [event.captureBefore]),
       ])
     )
     .digest("hex");
@@ -145,7 +184,12 @@ async function reconcile(tx: PrismaTransaction, event: Callback) {
     return "superseded";
   const success = event.phase === "succeeded" || event.phase === "refund";
   const refunded = event.phase === "refund" && event.refunded === row.amount;
-  const marker = { created: event.created, phase: event.phase, refunded: event.refunded };
+  const marker = {
+    created: event.created,
+    phase: event.phase,
+    refunded: event.refunded,
+    ...(event.captureBefore === undefined ? {} : { captureBefore: event.captureBefore }),
+  };
   await tx.payment.update({
     where: { id: row.id },
     data: { success, refunded, data: { ...row.data, alcalenStripe: marker } },

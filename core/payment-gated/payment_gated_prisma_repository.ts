@@ -45,6 +45,20 @@ interface PaymentGatedPrismaDeps {
   rateLimiter?: TenantTokenBucketLimiter;
 }
 
+// A preliminary quote is not authorization to capture. Revalidate a recorded hold on every replay.
+function canLinkPayment(raw: unknown) {
+  if (raw === null) return true;
+  const event = z
+    .object({
+      phase: z.enum(["requires_capture", "canceled", "succeeded", "refund"]),
+      captureBefore: z.number().int().positive().safe().optional(),
+    })
+    .safeParse(raw);
+  if (!event.success) return false;
+  if (event.data.phase === "succeeded") return true;
+  if (event.data.phase !== "requires_capture" || event.data.captureBefore === undefined) return false;
+  return event.data.captureBefore > Math.floor(Date.now() / 1000);
+}
 function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
   class ConsultationRepository extends PrismaAlcalenStateRepository {
     override async createOrDeduplicate(
@@ -54,13 +68,13 @@ function createPaymentGatedPrismaRouteHandlers(deps: PaymentGatedPrismaDeps) {
       if (!deps.paymentDb)
         throw new AlcalenDomainInvariantError(403, "PAYMENT_UNAVAILABLE", "Team payment unavailable");
       const payment = paymentGatedCreateSchema.parse(params.payload);
-      const [linked] = await deps.paymentDb.$queryRaw<{ id: number }[]>`
- SELECT p.id FROM "Payment" p JOIN "Booking" b ON b.id=p."bookingId" JOIN "EventType" e ON e.id=b."eventTypeId"
+      const [linked] = await deps.paymentDb.$queryRaw<{ id: number; lastEvent: unknown }[]>`
+ SELECT p.id,p.data->'alcalenStripe' AS "lastEvent" FROM "Payment" p JOIN "Booking" b ON b.id=p."bookingId" JOIN "EventType" e ON e.id=b."eventTypeId"
  WHERE p."externalId"=${payment.stripePaymentIntentId} AND p."appId"='stripe' AND b.uid=${payment.bookingUid}
  AND e."teamId"=${Number(params.tenantId.slice(5))} AND p.amount=${payment.amountCents}
  AND upper(p.currency)=${payment.currency} AND NOT p.refunded AND b.status::text NOT IN ('cancelled','rejected')
  FOR SHARE OF b,p,e`;
-      if (!linked)
+      if (!linked || !canLinkPayment(linked.lastEvent))
         throw new AlcalenDomainInvariantError(403, "PAYMENT_UNAVAILABLE", "Team payment unavailable");
       return super.createOrDeduplicate({ ...params, payload: { ...params.payload, mode: "linked" } });
     }

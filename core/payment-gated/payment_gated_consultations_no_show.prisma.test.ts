@@ -236,7 +236,7 @@ function createTestHarness(options?: {
   });
 
   const handlers = createPaymentGatedPrismaRouteHandlers({
-    paymentDb: { $queryRaw: vi.fn().mockResolvedValue([{ id: 1 }]) },
+    paymentDb: { $queryRaw: vi.fn().mockResolvedValue([{ id: 1, lastEvent: null }]) },
     prisma: {
       alcalenCoreF04State: stateDelegate,
       alcalenUsageLedger: usageLedgerDelegate,

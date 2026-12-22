@@ -121,7 +121,7 @@ it("binds the connected account, settles exactly once and preserves a refund aft
   ).toBe(3);
 });
 
-it("checks the team, amount and live grant before linking a quote, including replay", async () => {
+async function setupQuote() {
   const team = await prisma.team.create({ data: { name: randomUUID() } });
   const foreign = await prisma.team.create({ data: { name: randomUUID() } });
   const admin = await prisma.user.create({ data: { email: randomUUID() + "@example.invalid" } });
@@ -189,6 +189,10 @@ it("checks the team, amount and live grant before linking a quote, including rep
         }),
       })
     );
+  return { request, foreign, team, record, externalId, booking };
+}
+it("checks the team, amount and live grant before linking a quote, including replay", async () => {
+  const { team, foreign, record, request } = await setupQuote();
   expect((await request(foreign.id)).status).toBe(403);
   expect((await request(team.id, 1100)).status).toBe(403);
   const linked = await request(team.id);
@@ -199,4 +203,88 @@ it("checks the team, amount and live grant before linking a quote, including rep
   expect((await request(team.id)).status).toBe(403);
   expect(await prisma.alcalenUsageLedger.count({ where: { tenantId: "team-" + team.id } })).toBe(1);
   expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId: "team-" + foreign.id } })).toBe(0);
+});
+
+it("requires a valid capture deadline and refuses canceled payment intents even on replay", async () => {
+  const { team, request, externalId, booking } = await setupQuote();
+  const authId = "evt_" + randomBytes(16).toString("hex");
+  const updated = {
+    ...event,
+    id: authId,
+    created: now - 10,
+    type: "payment_intent.amount_capturable_updated",
+    data: {
+      object: {
+        ...payment,
+        id: externalId,
+        status: "requires_capture",
+        amount_received: 0,
+        amount_capturable: 2200,
+        latest_charge: "ch_reference",
+      },
+    },
+  };
+  expect((await submit(updated)).status).toBe(200);
+  expect((await request(team.id)).status).toBe(403);
+  const charge = (created: number, until: number) => ({
+    ...event,
+    id: authId + "charge" + created,
+    created,
+    type: "charge.updated",
+    data: {
+      object: {
+        object: "charge",
+        payment_intent: externalId,
+        amount: 2200,
+        currency: "usd",
+        paid: true,
+        captured: false,
+        status: "succeeded",
+        payment_method_details: { card: { capture_before: until } },
+      },
+    },
+  });
+  const active = charge(now - 9, now + 3600);
+  expect((await submit(active)).status).toBe(200);
+  expect((await submit(charge(now - 9, now + 7200))).status).toBe(409);
+  expect((await request(team.id)).status).toBe(201);
+  expect((await request(team.id)).status).toBe(200);
+  expect((await submit(charge(now - 7, now - 1))).status).toBe(200);
+  expect((await request(team.id)).status).toBe(403);
+  expect(
+    (
+      await submit({
+        ...updated,
+        id: authId + "cancel",
+        created: now - 2,
+        type: "payment_intent.canceled",
+        data: { object: { ...payment, id: externalId, status: "canceled", amount_received: 0 } },
+      })
+    ).status
+  ).toBe(200);
+  expect((await (await submit(charge(now, now + 5500))).json()).result).toBe("superseded");
+  expect((await request(team.id)).status).toBe(403);
+  expect((await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } })).paid).toBe(false);
+  expect(await prisma.alcalenUsageLedger.count({ where: { tenantId: "team-" + team.id } })).toBe(1);
+});
+it("applies an expanded card deadline and rejects a future-dated provider event", async () => {
+  const { team, request, externalId } = await setupQuote();
+  const expanded = {
+    ...event,
+    id: "evt_" + randomBytes(16).toString("hex"),
+    type: "payment_intent.amount_capturable_updated",
+    data: {
+      object: {
+        ...payment,
+        id: externalId,
+        status: "requires_capture",
+        amount_received: 0,
+        amount_capturable: 2200,
+        latest_charge: { object: "charge", payment_method_details: { card: { capture_before: now + 300 } } },
+      },
+    },
+  };
+  expect((await submit({ ...expanded, created: now + 3600 })).status).toBe(400);
+  expect((await submit(expanded)).status).toBe(200);
+  expect((await request(team.id)).status).toBe(201);
 });
