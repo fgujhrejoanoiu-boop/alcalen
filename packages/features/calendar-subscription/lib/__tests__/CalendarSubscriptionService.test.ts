@@ -1,6 +1,10 @@
+import type {
+  CalendarSubscriptionEvent,
+  CalendarSubscriptionResult,
+} from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionPort.interface";
 import "../__mocks__/delegationCredential";
 
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, type Mocked, test, vi } from "vitest";
 
 vi.mock("@sentry/nextjs", () => ({
   metrics: {
@@ -19,12 +23,6 @@ vi.mock("@calcom/app-store/delegationCredential", async () => {
 });
 
 import type { AdapterFactory } from "@calcom/features/calendar-subscription/adapters/AdaptersFactory";
-import type { CalendarCacheEventService } from "@calcom/features/calendar-subscription/lib/cache/CalendarCacheEventService";
-import type { CalendarSyncService } from "@calcom/features/calendar-subscription/lib/sync/CalendarSyncService";
-import type { IFeatureRepository } from "@calcom/features/flags/repositories/PrismaFeatureRepository";
-import type { ITeamFeatureRepository } from "@calcom/features/flags/repositories/PrismaTeamFeatureRepository";
-import type { IUserFeatureRepository } from "@calcom/features/flags/repositories/PrismaUserFeatureRepository";
-import type { ISelectedCalendarRepository } from "@calcom/features/selectedCalendar/repositories/SelectedCalendarRepository.interface";
 import type { SelectedCalendar } from "@calcom/prisma/client";
 import { CalendarSubscriptionService } from "../CalendarSubscriptionService";
 
@@ -70,7 +68,7 @@ const mockCredential = {
   delegatedTo: null,
 };
 
-const mockSubscriptionResult = {
+const mockSubscriptionResult: CalendarSubscriptionResult = {
   provider: "google_calendar" as const,
   id: "test-channel-id",
   resourceId: "test-resource-id",
@@ -78,7 +76,7 @@ const mockSubscriptionResult = {
   expiration: new Date(Date.now() + 86400000),
 };
 
-const mockEvents = {
+const mockEvents: CalendarSubscriptionEvent = {
   provider: "google_calendar" as const,
   syncToken: "new-sync-token",
   items: [
@@ -106,15 +104,15 @@ const mockEvents = {
 
 describe("CalendarSubscriptionService", () => {
   let service: CalendarSubscriptionService;
+  const checkpoint = vi.fn();
   let mockAdapterFactory: AdapterFactory;
-  let mockSelectedCalendarRepository: ISelectedCalendarRepository;
-  let mockFeatureRepository: IFeatureRepository;
-  let mockTeamFeatureRepository: ITeamFeatureRepository;
-  let mockUserFeatureRepository: IUserFeatureRepository & {
-    checkIfUserHasFeature: (userId: number, slug: string) => Promise<boolean>;
-  };
-  let mockCalendarCacheEventService: CalendarCacheEventService;
-  let mockCalendarSyncService: CalendarSyncService;
+  type Dependencies = ConstructorParameters<typeof CalendarSubscriptionService>[0];
+  let mockSelectedCalendarRepository: Mocked<Dependencies["selectedCalendarRepository"]>;
+  let mockFeatureRepository: Mocked<Dependencies["featureRepository"]>;
+  let mockTeamFeatureRepository: Mocked<Dependencies["teamFeatureRepository"]>;
+  let mockUserFeatureRepository: Mocked<Dependencies["userFeatureRepository"]>;
+  let mockCalendarCacheEventService: Mocked<Dependencies["calendarCacheEventService"]>;
+  let mockCalendarSyncService: Mocked<Dependencies["calendarSyncService"]>;
   let mockAdapter: {
     subscribe: ReturnType<typeof vi.fn>;
     unsubscribe: ReturnType<typeof vi.fn>;
@@ -146,49 +144,64 @@ describe("CalendarSubscriptionService", () => {
     };
 
     mockSelectedCalendarRepository = {
-      findById: vi.fn().mockResolvedValue(mockSelectedCalendar),
-      findByChannelId: vi.fn().mockResolvedValue(mockSelectedCalendar),
-      findNextSubscriptionBatch: vi.fn().mockResolvedValue([mockSelectedCalendar]),
-      updateSyncStatus: vi.fn().mockResolvedValue(mockSelectedCalendar),
-      updateSubscription: vi.fn().mockResolvedValue(mockSelectedCalendar),
+      findById: vi
+        .fn<Dependencies["selectedCalendarRepository"]["findById"]>()
+        .mockResolvedValue(mockSelectedCalendar),
+      findByChannelId: vi
+        .fn<Dependencies["selectedCalendarRepository"]["findByChannelId"]>()
+        .mockResolvedValue(mockSelectedCalendar),
+      findNextSubscriptionBatch: vi
+        .fn<Dependencies["selectedCalendarRepository"]["findNextSubscriptionBatch"]>()
+        .mockResolvedValue([mockSelectedCalendar]),
+      updateSubscription: vi
+        .fn<Dependencies["selectedCalendarRepository"]["updateSubscription"]>()
+        .mockResolvedValue(mockSelectedCalendar),
     };
 
     mockFeatureRepository = {
-      findAll: vi.fn(),
-      findBySlug: vi.fn(),
-      update: vi.fn(),
-      checkIfFeatureIsEnabledGlobally: vi.fn().mockResolvedValue(true),
+      checkIfFeatureIsEnabledGlobally: vi
+        .fn<Dependencies["featureRepository"]["checkIfFeatureIsEnabledGlobally"]>()
+        .mockResolvedValue(true),
     };
 
     mockTeamFeatureRepository = {
-      checkIfTeamHasFeature: vi.fn().mockResolvedValue(true),
-      getTeamsWithFeatureEnabled: vi.fn().mockResolvedValue([1, 2, 3]),
+      getTeamsWithFeatureEnabled: vi
+        .fn<Dependencies["teamFeatureRepository"]["getTeamsWithFeatureEnabled"]>()
+        .mockResolvedValue([1, 2, 3]),
     };
 
     mockUserFeatureRepository = {
-      checkIfUserHasFeature: vi.fn().mockResolvedValue(true),
-      checkIfUserHasFeatureNonHierarchical: vi.fn().mockResolvedValue(true),
+      checkIfUserHasFeature: vi
+        .fn<Dependencies["userFeatureRepository"]["checkIfUserHasFeature"]>()
+        .mockResolvedValue(true),
     };
 
     mockCalendarCacheEventService = {
-      handleEvents: vi.fn().mockResolvedValue(undefined),
-      cleanupCache: vi.fn().mockResolvedValue(undefined),
-      cleanupStaleCache: vi.fn().mockResolvedValue(undefined),
+      handleEvents: vi
+        .fn<Dependencies["calendarCacheEventService"]["handleEvents"]>()
+        .mockResolvedValue(undefined),
+      cleanupCache: vi
+        .fn<Dependencies["calendarCacheEventService"]["cleanupCache"]>()
+        .mockResolvedValue(undefined),
     };
 
     mockCalendarSyncService = {
-      handleEvents: vi.fn().mockResolvedValue(undefined),
+      handleEvents: vi.fn<Dependencies["calendarSyncService"]["handleEvents"]>().mockResolvedValue(true),
     };
 
-    service = new CalendarSubscriptionService({
-      adapterFactory: mockAdapterFactory,
-      selectedCalendarRepository: mockSelectedCalendarRepository,
-      featureRepository: mockFeatureRepository,
-      teamFeatureRepository: mockTeamFeatureRepository,
-      userFeatureRepository: mockUserFeatureRepository,
-      calendarCacheEventService: mockCalendarCacheEventService,
-      calendarSyncService: mockCalendarSyncService,
-    });
+    checkpoint.mockReset();
+    service = new CalendarSubscriptionService(
+      {
+        adapterFactory: mockAdapterFactory,
+        selectedCalendarRepository: mockSelectedCalendarRepository,
+        featureRepository: mockFeatureRepository,
+        teamFeatureRepository: mockTeamFeatureRepository,
+        userFeatureRepository: mockUserFeatureRepository,
+        calendarCacheEventService: mockCalendarCacheEventService,
+        calendarSyncService: mockCalendarSyncService,
+      },
+      checkpoint
+    );
 
     mockSelectedCalendar.syncSubscribedErrorCount = 0;
 
@@ -343,12 +356,12 @@ describe("CalendarSubscriptionService", () => {
       await service.processEvents(mockSelectedCalendar);
 
       expect(mockAdapter.fetchEvents).toHaveBeenCalledWith(mockSelectedCalendar, mockCredential);
-      expect(mockSelectedCalendarRepository.updateSyncStatus).toHaveBeenCalledWith(mockSelectedCalendar.id, {
-        syncToken: "new-sync-token",
-        syncedAt: expect.any(Date),
-        syncErrorAt: null,
-        syncErrorCount: 0,
+      expect(checkpoint).toHaveBeenCalledWith(mockSelectedCalendar, {
+        ok: true,
+        syncToken: mockEvents.syncToken,
       });
+      expect(checkpoint).toHaveBeenCalledAfter(vi.mocked(mockCalendarSyncService.handleEvents));
+      expect(checkpoint).toHaveBeenCalledAfter(vi.mocked(mockCalendarCacheEventService.handleEvents));
       expect(mockCalendarCacheEventService.handleEvents).toHaveBeenCalledWith(
         mockSelectedCalendar,
         mockEvents.items
@@ -406,15 +419,37 @@ describe("CalendarSubscriptionService", () => {
 
       await expect(service.processEvents(mockSelectedCalendar)).rejects.toThrow("API Error");
 
-      expect(mockSelectedCalendarRepository.updateSyncStatus).toHaveBeenCalledWith(mockSelectedCalendar.id, {
-        syncErrorAt: expect.any(Date),
-        syncErrorCount: {
-          increment: 1,
-        },
-      });
+      expect(checkpoint).toHaveBeenCalledWith(mockSelectedCalendar, { ok: false });
     });
 
-    test("should return early when no events are fetched", async () => {
+    test.each([
+      "cache",
+      "booking",
+      "partial",
+    ] as const)("leaves the provider cursor unchanged after a %s failure", async (stage) => {
+      mockFeatureRepository.checkIfFeatureIsEnabledGlobally.mockResolvedValue(true);
+      mockUserFeatureRepository.checkIfUserHasFeature.mockResolvedValue(true);
+      if (stage === "cache")
+        vi.mocked(mockCalendarCacheEventService.handleEvents).mockRejectedValueOnce(
+          new Error("Cache failure")
+        );
+      if (stage === "booking")
+        vi.mocked(mockCalendarSyncService.handleEvents).mockRejectedValueOnce(new Error("Booking failure"));
+      if (stage === "partial") vi.mocked(mockCalendarSyncService.handleEvents).mockResolvedValueOnce(false);
+      await expect(service.processEvents(mockSelectedCalendar)).rejects.toThrow();
+      expect(checkpoint).toHaveBeenCalledTimes(1);
+      expect(checkpoint).toHaveBeenCalledWith(mockSelectedCalendar, { ok: false });
+    });
+    test("skips fetching a page with no enabled consumer for this user", async () => {
+      mockFeatureRepository.checkIfFeatureIsEnabledGlobally
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      mockUserFeatureRepository.checkIfUserHasFeature.mockResolvedValue(false);
+      await service.processEvents(mockSelectedCalendar);
+      expect(mockAdapter.fetchEvents).not.toHaveBeenCalled();
+      expect(checkpoint).not.toHaveBeenCalled();
+    });
+    test("acknowledges an empty incremental page with a replacement token", async () => {
       mockFeatureRepository.checkIfFeatureIsEnabledGlobally
         .mockResolvedValueOnce(true)
         .mockResolvedValueOnce(true);
@@ -424,8 +459,11 @@ describe("CalendarSubscriptionService", () => {
         ...mockEvents,
         items: [],
       });
-
       await service.processEvents(mockSelectedCalendar);
+      expect(checkpoint).toHaveBeenCalledWith(mockSelectedCalendar, {
+        ok: true,
+        syncToken: mockEvents.syncToken,
+      });
 
       expect(mockCalendarCacheEventService.handleEvents).not.toHaveBeenCalled();
       expect(mockCalendarSyncService.handleEvents).not.toHaveBeenCalled();

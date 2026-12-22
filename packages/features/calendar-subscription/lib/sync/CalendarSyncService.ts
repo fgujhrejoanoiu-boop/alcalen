@@ -1,19 +1,19 @@
 import type { CreateRegularBookingData } from "@calcom/features/bookings/lib/dto/types";
-import { IdempotencyKeyService } from "@calcom/lib/idempotencyKey/idempotencyKeyService";
 import handleCancelBooking from "@calcom/features/bookings/lib/handleCancelBooking";
 import type { BookingRepository } from "@calcom/features/bookings/repositories/BookingRepository";
 import type { CalendarSubscriptionEventItem } from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionPort.interface";
+import { IdempotencyKeyService } from "@calcom/lib/idempotencyKey/idempotencyKeyService";
 import logger from "@calcom/lib/logger";
 import { safeStringify } from "@calcom/lib/safeStringify";
 import type { SelectedCalendar } from "@calcom/prisma/client";
 import { metrics } from "@sentry/nextjs";
 
-const log = logger.getSubLogger({ prefix: ["CalendarSyncService"] });
+const log: ReturnType<typeof logger.getSubLogger> = logger.getSubLogger({ prefix: ["CalendarSyncService"] });
 
 /**
  * Service to handle synchronization of calendar events.
  */
-export class CalendarSyncService {
+class CalendarSyncService {
   constructor(
     private deps: {
       bookingRepository: BookingRepository;
@@ -30,7 +30,7 @@ export class CalendarSyncService {
   async handleEvents(
     selectedCalendar: SelectedCalendar,
     calendarSubscriptionEvents: CalendarSubscriptionEventItem[]
-  ) {
+  ): Promise<boolean> {
     log.debug("handleEvents", {
       externalId: selectedCalendar.externalId,
       countEvents: calendarSubscriptionEvents.length,
@@ -55,12 +55,12 @@ export class CalendarSyncService {
 
     if (calEvents.length === 0) {
       log.debug("handleEvents: no calendar events to process");
-      return;
+      return true;
     }
 
     log.debug("handleEvents: processing calendar events", { count: calEvents.length });
 
-    await Promise.all(
+    const outcomes = await Promise.all(
       calEvents.map((e) => {
         if (e.status === "cancelled") {
           return this.cancelBooking(e, selectedCalendar.userId);
@@ -69,6 +69,8 @@ export class CalendarSyncService {
         }
       })
     );
+    // Finish independent events, then tell the caller to retry the page if any write failed.
+    return !outcomes.includes(false);
   }
 
   /**
@@ -76,9 +78,12 @@ export class CalendarSyncService {
    * @param event
    * @returns
    */
-  async cancelBooking(event: CalendarSubscriptionEventItem, calendarUserId: number) {
+  async cancelBooking(
+    event: CalendarSubscriptionEventItem,
+    calendarUserId: number
+  ): Promise<false | undefined> {
     const startTime = performance.now();
-    log.debug("cancelBooking", { event });
+    log.debug("cancelBooking", { hasUid: Boolean(event.iCalUID) });
     const [bookingUid] = event.iCalUID?.split("@") ?? [undefined];
     if (!bookingUid) {
       log.debug("Unable to sync, booking UID not found in iCalUID");
@@ -146,6 +151,7 @@ export class CalendarSyncService {
       metrics.distribution("calendar.sync.cancelBooking.duration_ms", performance.now() - startTime, {
         attributes: { status: "error" },
       });
+      return false;
     }
   }
 
@@ -153,9 +159,12 @@ export class CalendarSyncService {
    * Reschedule a booking
    * @param event
    */
-  async rescheduleBooking(event: CalendarSubscriptionEventItem, calendarUserId: number) {
+  async rescheduleBooking(
+    event: CalendarSubscriptionEventItem,
+    calendarUserId: number
+  ): Promise<false | undefined> {
     const startTime = performance.now();
-    log.debug("rescheduleBooking", { event });
+    log.debug("rescheduleBooking", { hasUid: Boolean(event.iCalUID) });
     const [bookingUid] = event.iCalUID?.split("@") ?? [undefined];
     if (!bookingUid) {
       log.debug("Unable to sync, booking UID not found in iCalUID");
@@ -234,11 +243,12 @@ export class CalendarSyncService {
       metrics.distribution("calendar.sync.rescheduleBooking.duration_ms", performance.now() - startTime, {
         attributes: { status: "error" },
       });
+      return false;
     }
   }
 }
 
-export type BookingWithEventType = NonNullable<
+type BookingWithEventType = NonNullable<
   Awaited<ReturnType<BookingRepository["findBookingByUidWithEventType"]>>
 >;
 
@@ -251,6 +261,7 @@ export const buildRescheduleBookingData = (
   booking: BookingWithEventType,
   event: CalendarSubscriptionEventItem
 ): RescheduleBookingData => {
+  if (booking.eventTypeId == null) throw Error("A reschedule requires an event type");
   const fallbackStart = booking.startTime.toISOString();
   const start = event.start?.toISOString() ?? fallbackStart;
 
@@ -259,7 +270,7 @@ export const buildRescheduleBookingData = (
   const end = new Date(new Date(start).getTime() + originalDurationMs).toISOString();
 
   return {
-    eventTypeId: booking.eventTypeId!,
+    eventTypeId: booking.eventTypeId,
     start,
     end,
     timeZone: event.timeZone ?? "UTC",
@@ -290,13 +301,13 @@ export const extractBookingResponses = (booking: BookingWithEventType): Record<s
     guests: [],
     notes: booking.description ?? "",
     smsReminderNumber: booking.smsReminderNumber ?? undefined,
-    location: fallbackLocation
-      ? {
-          label: fallbackLocation,
-          value: fallbackLocation,
-          optionValue: fallbackLocation,
-        }
-      : undefined,
+    location:
+      (fallbackLocation && {
+        label: fallbackLocation,
+        value: fallbackLocation,
+        optionValue: fallbackLocation,
+      }) ||
+      undefined,
   };
 };
 
@@ -329,7 +340,9 @@ export const mergeBookingResponsesWithEventData = (
   };
 };
 
-export const buildMetadataFromCalendarEvent = (event: CalendarSubscriptionEventItem) => {
+export const buildMetadataFromCalendarEvent = (
+  event: CalendarSubscriptionEventItem
+): { calendarSubscriptionEvent: string } => {
   const payload = {
     summary: event.summary ?? null,
     description: event.description ?? null,
@@ -358,3 +371,7 @@ export const hasStartTimeChanged = (
   if (!event.start) return false;
   return event.start.getTime() !== booking.startTime.getTime();
 };
+
+export type { BookingWithEventType };
+
+export { CalendarSyncService };
