@@ -169,7 +169,39 @@ function buildOpenWeightModelPayload(
 }
 
 function createOpenWeightAiModelResearchPrismaRouteHandlers(deps: OpenWeightModelResearchPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "QUARANTINED") return conflict;
+      if (params.status === "QUARANTINED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            commercialLicenseVerified: false,
+            catalogPolicyMatched: false,
+            attestationSignature: null,
+            matrixDigest: null,
+            unitEconomicsSlaMet: false,
+          },
+        });
+      const old = JSON.parse(row.payloadJson);
+      const parsed = openWeightModelResearchCreateSchema.safeParse({ ...old, ...params.payload });
+      if (!parsed.success) return conflict;
+      const payload = buildOpenWeightModelPayload(
+        parsed.data,
+        params.tenantId,
+        deps.signingSecret,
+        old.degradedFallback === true
+      );
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F79",
     deps.prisma.alcalenAiModelResearchF79,
     deps.prisma.alcalenUsageLedger
