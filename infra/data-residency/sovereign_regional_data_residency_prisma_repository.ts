@@ -38,7 +38,7 @@ const regionalDataResidencyCreateSchema = z
 const regionalDataResidencyUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "MIGRATING", "LOCKED", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   crossBorderReplicationBlocked: z.literal(true).optional(),
 });
 
@@ -102,7 +102,9 @@ function buildRegionalDataResidencyPayload(
     piiTokenizationEnabled: input.piiTokenizationEnabled,
     retentionDays: input.retentionDays,
     complianceFrameworks: input.complianceFrameworks,
-    sovereigntyCompliant: evaluation.sovereigntyCompliant,
+    policyRequirementsMet: evaluation.sovereigntyCompliant,
+    sovereigntyCompliant: false,
+    placementVerified: false,
     residencyPolicyDigest: evaluation.residencyPolicyDigest,
     residencyAttestationSignature: evaluation.residencyAttestationSignature,
     degradedFallback: degraded,

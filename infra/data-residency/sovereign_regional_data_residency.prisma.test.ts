@@ -160,7 +160,7 @@ describe("R18-F71 Sovereign Regional Data Residency Prisma Route", () => {
     const created = (await createRes.json()) as { data: AlcalenStateRow };
     expect(created.data.payloadJson).not.toContain(kmsKeyArn);
     const payload = JSON.parse(created.data.payloadJson) as Record<string, unknown>;
-    expect(payload.sovereigntyCompliant).toBe(true);
+    expect(payload.sovereigntyCompliant).toBe(false);
     expect(typeof payload.residencyAttestationSignature).toBe("string");
     expect(ledger).toHaveLength(1);
 
@@ -181,7 +181,7 @@ describe("R18-F71 Sovereign Regional Data Residency Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/data-residency", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "LOCKED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchRes.status).toBe(200);
@@ -190,7 +190,7 @@ describe("R18-F71 Sovereign Regional Data Residency Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/data-residency", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "MIGRATING" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "DEGRADED_FALLBACK" }),
       })
     );
     expect(staleRes.status).toBe(409);
