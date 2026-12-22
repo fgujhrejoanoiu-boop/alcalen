@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { createFocusTimeClusteringPrismaRouteHandlers } from "../../../../../../../core/focus-clustering/focus_time_clustering_prisma_repository";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f58", createFocusTimeClusteringPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f58", (deps) =>
+    createFocusTimeClusteringPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {

@@ -176,8 +176,83 @@ function scoreClusteredSlots(input: {
   };
 }
 
+function computeFocusPayload(input: FocusTimeClusteringCreateInput, tenantId: string, signingSecret: string) {
+  const scoring = scoreClusteredSlots({
+    protectedFocusBlocks: input.protectedFocusBlocks,
+    candidateSlots: input.candidateSlots,
+    strictMode: input.strictMode,
+  });
+
+  const canonicalRule = JSON.stringify({
+    tenantId: tenantId,
+    ownerUserId: input.ownerUserId,
+    strictMode: input.strictMode,
+    softPreferModeActive: scoring.softPreferModeActive,
+    protectedFocusBlocks: input.protectedFocusBlocks,
+    r38ProtectorEnabled: input.r38ProtectorEnabled,
+    r07FocusMetricKey: input.r07FocusMetricKey,
+  });
+  const ruleDigest = createHash("sha256").update(canonicalRule).digest("hex");
+  const policyAttestation = createHmac("sha256", signingSecret).update(canonicalRule).digest("hex");
+
+  return {
+    ownerUserId: input.ownerUserId,
+    protectedFocusBlocks: input.protectedFocusBlocks,
+    candidateSlots: input.candidateSlots,
+    strictMode: input.strictMode,
+    r38ProtectorEnabled: input.r38ProtectorEnabled,
+    r07FocusMetricKey: input.r07FocusMetricKey,
+    scoredSlots: scoring.scoredSlots,
+    availableSlotCount: scoring.availableSlotCount,
+    clusteredSlotCount: scoring.clusteredSlotCount,
+    clusteredSlotRatioPct: scoring.clusteredSlotRatioPct,
+    meetsClusterRatioKpi: scoring.meetsClusterRatioKpi,
+    softPreferModeActive: scoring.softPreferModeActive,
+    weeklyFocusHoursSaved: scoring.weeklyFocusHoursSaved,
+    meetsWeeklyFocusHoursKpi: scoring.meetsWeeklyFocusHoursKpi,
+    recommendedSlotId: scoring.recommendedSlotId,
+    ruleDigest,
+    policyAttestation,
+  };
+}
 function createFocusTimeClusteringPrismaRouteHandlers(deps: FocusTimeClusteringPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ARCHIVED") return conflict;
+      if (params.status === "ARCHIVED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            protectedFocusBlocks: [],
+            candidateSlots: [],
+            scoredSlots: [],
+            recommendedSlotId: null,
+            ruleDigest: null,
+            policyAttestation: null,
+            availableSlotCount: 0,
+            clusteredSlotCount: 0,
+            weeklyFocusHoursSaved: 0,
+            meetsClusterRatioKpi: false,
+            meetsWeeklyFocusHoursKpi: false,
+            clusteredSlotRatioPct: 0,
+          },
+        });
+      const input = focusTimeClusteringCreateSchema.safeParse({
+        ...JSON.parse(row.payloadJson),
+        ...params.payload,
+      });
+      if (!input.success) return conflict;
+      const payload = computeFocusPayload(input.data, params.tenantId, deps.signingSecret);
+      return super.updateWithOptimisticLock({ ...params, payload });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F58",
     deps.prisma.alcalenFocusTimeClusteringF58,
     deps.prisma.alcalenUsageLedger
@@ -196,45 +271,7 @@ function createFocusTimeClusteringPrismaRouteHandlers(deps: FocusTimeClusteringP
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.focusNodes && input.focusEdges ? { nodes: input.focusNodes, edges: input.focusEdges } : null,
-    computeDomainPayload: (input, actor) => {
-      const scoring = scoreClusteredSlots({
-        protectedFocusBlocks: input.protectedFocusBlocks,
-        candidateSlots: input.candidateSlots,
-        strictMode: input.strictMode,
-      });
-
-      const canonicalRule = JSON.stringify({
-        tenantId: actor.tenantId,
-        ownerUserId: input.ownerUserId,
-        strictMode: input.strictMode,
-        softPreferModeActive: scoring.softPreferModeActive,
-        protectedFocusBlocks: input.protectedFocusBlocks,
-        r38ProtectorEnabled: input.r38ProtectorEnabled,
-        r07FocusMetricKey: input.r07FocusMetricKey,
-      });
-      const ruleDigest = createHash("sha256").update(canonicalRule).digest("hex");
-      const policyAttestation = createHmac("sha256", deps.signingSecret).update(canonicalRule).digest("hex");
-
-      return {
-        ownerUserId: input.ownerUserId,
-        protectedFocusBlocks: input.protectedFocusBlocks,
-        candidateSlots: input.candidateSlots,
-        strictMode: input.strictMode,
-        r38ProtectorEnabled: input.r38ProtectorEnabled,
-        r07FocusMetricKey: input.r07FocusMetricKey,
-        scoredSlots: scoring.scoredSlots,
-        availableSlotCount: scoring.availableSlotCount,
-        clusteredSlotCount: scoring.clusteredSlotCount,
-        clusteredSlotRatioPct: scoring.clusteredSlotRatioPct,
-        meetsClusterRatioKpi: scoring.meetsClusterRatioKpi,
-        softPreferModeActive: scoring.softPreferModeActive,
-        weeklyFocusHoursSaved: scoring.weeklyFocusHoursSaved,
-        meetsWeeklyFocusHoursKpi: scoring.meetsWeeklyFocusHoursKpi,
-        recommendedSlotId: scoring.recommendedSlotId,
-        ruleDigest,
-        policyAttestation,
-      };
-    },
+    computeDomainPayload: (input, actor) => computeFocusPayload(input, actor.tenantId, deps.signingSecret),
   });
 }
 

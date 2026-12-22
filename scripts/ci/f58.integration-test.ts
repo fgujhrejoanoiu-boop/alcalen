@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/focus-time-clustering/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/focus-time-defense-meeting-clustering/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F58",
   ["focus-time-clustering", primary],
   ["focus-time-defense-meeting-clustering", alias],
@@ -36,5 +37,22 @@ verifyFeatureRoutes(
         400,
       ],
     ],
+  },
+  {
+    "reissues the scoring policy and removes archived availability": async ({ create, patch }) => {
+      const row = await create();
+      const next = await patch(row, { strictMode: false });
+      expect(JSON.parse(next.payloadJson).policyAttestation).not.toBe(
+        JSON.parse(row.payloadJson).policyAttestation
+      );
+      const closed = await patch(next, { status: "ARCHIVED" });
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        protectedFocusBlocks: [],
+        candidateSlots: [],
+        scoredSlots: [],
+        policyAttestation: null,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );
