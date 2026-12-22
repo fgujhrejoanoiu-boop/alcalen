@@ -224,7 +224,7 @@ describe("R18-F78 One-Click Calendly/ChiliPiper Migrator Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/calendly-chilipiper-migrator", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "COMPLETED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchRes.status).toBe(200);
@@ -233,7 +233,7 @@ describe("R18-F78 One-Click Calendly/ChiliPiper Migrator Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/calendly-chilipiper-migrator", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "ROLLED_BACK" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "DEGRADED_FALLBACK" }),
       })
     );
     expect(staleRes.status).toBe(409);

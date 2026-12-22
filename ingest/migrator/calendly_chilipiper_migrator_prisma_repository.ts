@@ -56,7 +56,7 @@ const migratorCreateSchema = z
 const migratorUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "VERIFIED", "COMPLETED", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "DEGRADED_FALLBACK"]).optional(),
   ruleFidelityPct: z.number().min(0).max(100).optional(),
   estimatedMinutes: z.number().min(0).optional(),
 });
@@ -116,22 +116,23 @@ function dedupeLegacyUrls(urls: readonly string[]): string[] {
   return deduped;
 }
 
-function evaluateMigrationPlan(
+function signPlan(
+  input: Pick<
+    MigratorCreateInput,
+    | "sourceProvider"
+    | "eventTypesImported"
+    | "routingRulesImported"
+    | "teamsImported"
+    | "ruleFidelityPct"
+    | "estimatedMinutes"
+  >,
   tenantId: string,
-  input: MigratorCreateInput,
-  signingSecret: string
-): MigrationPlanEvaluation {
-  const slaCompliant = input.estimatedMinutes <= 10 && input.ruleFidelityPct >= 95;
-  const dedupedLegacyUrls = dedupeLegacyUrls(input.legacyBookingUrls);
-  const r29RedirectRules: RedirectRule301[] = dedupedLegacyUrls.map((fromUrl) => ({
-    fromUrl,
-    toSlug: toRedirectSlug(fromUrl, input.sourceProvider),
-    statusCode: 301,
-  }));
-  const oauthTokenHash = input.oauthTokenRaw
-    ? createHmac("sha256", signingSecret).update(`${tenantId}|${input.oauthTokenRaw}`).digest("hex")
-    : null;
-  const oauthTokenPurged = true as const;
+  signingSecret: string,
+  dedupedLegacyUrls: string[],
+  oauthTokenHash: string | null,
+  oauthTokenPurged: boolean,
+  slaCompliant: boolean
+) {
   const canonical = [
     tenantId,
     input.sourceProvider,
@@ -148,6 +149,33 @@ function evaluateMigrationPlan(
   const migrationDigest = createHmac("sha256", signingSecret).update(canonical).digest("hex");
   const manifestSignature = createHmac("sha256", signingSecret).update(migrationDigest).digest("hex");
 
+  return { migrationDigest, manifestSignature };
+}
+function evaluateMigrationPlan(
+  tenantId: string,
+  input: MigratorCreateInput,
+  signingSecret: string
+): MigrationPlanEvaluation {
+  const slaCompliant = input.estimatedMinutes <= 10 && input.ruleFidelityPct >= 95;
+  const dedupedLegacyUrls = dedupeLegacyUrls(input.legacyBookingUrls);
+  const r29RedirectRules: RedirectRule301[] = dedupedLegacyUrls.map((fromUrl) => ({
+    fromUrl,
+    toSlug: toRedirectSlug(fromUrl, input.sourceProvider),
+    statusCode: 301,
+  }));
+  const oauthTokenHash = input.oauthTokenRaw
+    ? createHmac("sha256", signingSecret).update(`${tenantId}|${input.oauthTokenRaw}`).digest("hex")
+    : null;
+  const oauthTokenPurged = true as const;
+  const { migrationDigest, manifestSignature } = signPlan(
+    input,
+    tenantId,
+    signingSecret,
+    dedupedLegacyUrls,
+    oauthTokenHash,
+    oauthTokenPurged,
+    slaCompliant
+  );
   return {
     slaCompliant,
     dedupedLegacyUrls,
@@ -195,7 +223,32 @@ function buildMigrationPayload(
 }
 
 function createCalendlyChiliPiperMigratorPrismaRouteHandlers(deps: CalendlyChiliPiperMigratorPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      const current = { ...JSON.parse(row.payloadJson), ...params.payload };
+      const slaCompliant = current.estimatedMinutes <= 10 && current.ruleFidelityPct >= 95;
+      const proof = signPlan(
+        current,
+        params.tenantId,
+        deps.signingSecret,
+        current.legacyBookingUrls,
+        current.oauthTokenHash,
+        current.oauthTokenPurged,
+        slaCompliant
+      );
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: { ...params.payload, ...proof, slaCompliant },
+      });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F78",
     deps.prisma.alcalenMigratorF78,
     deps.prisma.alcalenUsageLedger

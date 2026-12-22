@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { createCalendlyChiliPiperMigratorPrismaRouteHandlers } from "../../../../../../../ingest/migrator/calendly_chilipiper_migrator_prisma_repository";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f78", createCalendlyChiliPiperMigratorPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f78", (deps) =>
+    createCalendlyChiliPiperMigratorPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {
