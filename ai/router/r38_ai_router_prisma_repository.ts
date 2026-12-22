@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch2PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -11,8 +12,10 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { reserveDailyBudget } from "./spend";
 
 const r38AiRouterCreateSchema = z.object({
+  mode: z.enum(["preview", "reserve"]).default("preview"),
   promptText: z.string().trim().min(2).max(4000),
   maxCostUsdMicros: z.number().int().min(10).max(5_000_000).default(10_000),
   maxLatencyMs: z.number().int().min(50).max(30_000).default(1500),
@@ -33,6 +36,7 @@ type R38AiRouterCreateInput = z.infer<typeof r38AiRouterCreateSchema>;
 type R38AiRouterUpdateInput = z.infer<typeof r38AiRouterUpdateSchema>;
 
 interface R38AiRouterPrismaDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch2PrismaClient, "alcalenAiF10State" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -161,6 +165,11 @@ function createR38AiRouterPrismaRouteHandlers(deps: R38AiRouterPrismaDeps) {
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.routeNodes && input.routeEdges ? { nodes: input.routeNodes, edges: input.routeEdges } : null,
+    prepareCreate: async (input, actor, payload) => {
+      if (input.mode === "preview") return { ...payload, mode: "preview" };
+      const reservation = await reserveDailyBudget(deps.transaction, actor.tenantId, input.maxCostUsdMicros);
+      return { ...payload, mode: "reserve", ...reservation };
+    },
     computeDomainPayload: (input, actor, degraded) => {
       const dlp = redactPromptDlp(input.promptText);
 
