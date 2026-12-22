@@ -10,8 +10,9 @@ import type {
 import {
   AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
+  type PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { ErasingStateRepository } from "../booking-holds/erase";
 
 const hipaaSlotCreateSchema = z
   .object({
@@ -89,7 +90,7 @@ function canAccessClinical(
   }
 }
 function createHipaaPrismaRouteHandlers(deps: HipaaPrismaDeps) {
-  class DecisionRepository extends PrismaAlcalenStateRepository {
+  class DecisionRepository extends ErasingStateRepository {
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
