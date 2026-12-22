@@ -90,33 +90,43 @@ function evaluateExecDelegateProxy(
   };
 }
 
-function createExecDelegateProxyPrismaRouteHandlers(deps: ExecDelegateProxyPrismaDeps) {
-  class ProxyRepository extends PrismaAlcalenStateRepository {
-    override async updateWithOptimisticLock(
-      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
-    ) {
-      const row = await this.findActiveById(params.tenantId, params.id);
-      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
-      if (
-        row.version !== params.expectedVersion ||
-        row.status === "REVOKED_TOKEN_KILLED" ||
-        JSON.parse(row.payloadJson).roleRevoked
-      )
-        return { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (params.status === "REVOKED_TOKEN_KILLED" || params.payload.roleRevoked === true)
-        return super.updateWithOptimisticLock({
-          ...params,
-          status: "REVOKED_TOKEN_KILLED",
-          payload: {
-            roleRevoked: true,
-            proxySessionActive: false,
-            instantTokenKillExecuted: true,
-            activeDelegateTokenHash: null,
-          },
-        });
-      return super.updateWithOptimisticLock(params);
-    }
+class ProxyRepository extends PrismaAlcalenStateRepository {
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const row = await this.findActiveById(params.tenantId, params.id);
+    if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+    if (
+      row.version !== params.expectedVersion ||
+      row.status === "REVOKED_TOKEN_KILLED" ||
+      JSON.parse(row.payloadJson).roleRevoked
+    )
+      return { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (params.status === "REVOKED_TOKEN_KILLED" || params.payload.roleRevoked === true)
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: "REVOKED_TOKEN_KILLED",
+        payload: {
+          roleRevoked: true,
+          proxySessionActive: false,
+          instantTokenKillExecuted: true,
+          activeDelegateTokenHash: null,
+          brandedEaInboxEmail: null,
+          r38DraftProposalSlots: [],
+          r22DelegateTupleId: null,
+        },
+      });
+    if (params.status === "PAUSED" || params.status === "DEGRADED_FALLBACK")
+      return super.updateWithOptimisticLock({
+        ...params,
+        payload: { proxySessionActive: false, activeDelegateTokenHash: null },
+      });
+    if (row.status !== "ACTIVE" && params.status === "ACTIVE")
+      return { updated: false, reason: "VERSION_CONFLICT" } as const;
+    return super.updateWithOptimisticLock(params);
   }
+}
+function createExecDelegateProxyPrismaRouteHandlers(deps: ExecDelegateProxyPrismaDeps) {
   const repository = new ProxyRepository(
     "R18-F60",
     deps.prisma.alcalenExecDelegateProxyF60,

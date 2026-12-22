@@ -1,9 +1,9 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/exec-delegate-proxy/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/executive-delegate-proxy-scheduling/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F60",
   ["exec-delegate-proxy", primary],
   ["executive-delegate-proxy-scheduling", alias],
@@ -35,5 +35,24 @@ verifyFeatureRoutes(
       [{ r22DelegateTupleId: "stale" }, 403],
       [{ executiveUserId: "other" }, 403],
     ],
+  },
+  {
+    "a paused token cannot be reused and revoked details are cleared": async ({ create, patch }) => {
+      const row = await create();
+      const paused = await patch(row, { status: "PAUSED" });
+      expect(JSON.parse(paused.payloadJson)).toMatchObject({
+        activeDelegateTokenHash: null,
+        proxySessionActive: false,
+      });
+      await patch(paused, { status: "ACTIVE" }, 409);
+      const closed = await patch(paused, { roleRevoked: true });
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        r38DraftProposalSlots: [],
+        brandedEaInboxEmail: null,
+        r22DelegateTupleId: null,
+        roleRevoked: true,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );
