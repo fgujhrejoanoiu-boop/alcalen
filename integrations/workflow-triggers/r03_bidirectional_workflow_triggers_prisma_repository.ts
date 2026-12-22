@@ -82,10 +82,7 @@ function evaluateWorkflowTriggerBridge(
   const signingKeyHash = input.webhookSigningKey
     ? createHmac("sha256", signingSecret).update(`${tenantId}|${input.webhookSigningKey}`).digest("hex")
     : null;
-  const canonical = `${tenantId}|${input.workflowId}|${input.direction}|${input.triggerEvent}|${input.r03EndpointUrl}|${input.retryMaxAttempts}`;
-  const bridgeDigest = createHash("sha256").update(canonical).digest("hex");
-  const r03EnvelopeSignature = createHmac("sha256", signingSecret).update(bridgeDigest).digest("hex");
-
+  const { bridgeDigest, r03EnvelopeSignature } = workflowProof(tenantId, input, signingSecret);
   return {
     slaCompliant,
     signingKeyHash,
@@ -94,6 +91,23 @@ function evaluateWorkflowTriggerBridge(
   };
 }
 
+function workflowProof(
+  tenantId: string,
+  input: {
+    workflowId: string;
+    direction: string;
+    triggerEvent: string;
+    r03EndpointUrl: string;
+    retryMaxAttempts: number;
+  },
+  signingSecret: string
+) {
+  const canonical = `${tenantId}|${input.workflowId}|${input.direction}|${input.triggerEvent}|${input.r03EndpointUrl}|${input.retryMaxAttempts}`;
+  const bridgeDigest = createHash("sha256").update(canonical).digest("hex");
+  const r03EnvelopeSignature = createHmac("sha256", signingSecret).update(bridgeDigest).digest("hex");
+
+  return { bridgeDigest, r03EnvelopeSignature };
+}
 function verifyWorkflowWebhookSignature(
   payload: string,
   signatureHex: string,
@@ -127,7 +141,33 @@ function buildWorkflowTriggerPayload(
 }
 
 function createWorkflowTriggerBridgePrismaRouteHandlers(deps: WorkflowTriggerBridgePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "CIRCUIT_OPEN" && params.status === "ACTIVE") return conflict;
+      if (
+        params.status === "PAUSED" ||
+        params.status === "CIRCUIT_OPEN" ||
+        params.status === "DEGRADED_FALLBACK"
+      )
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, r03EnvelopeSignature: null, bridgeDigest: null },
+        });
+      if ((params.status ?? row.status) === "ACTIVE") {
+        const prior = JSON.parse(row.payloadJson);
+        const proof = workflowProof(params.tenantId, { ...prior, ...params.payload }, deps.signingSecret);
+        return super.updateWithOptimisticLock({ ...params, payload: { ...params.payload, ...proof } });
+      }
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F67",
     deps.prisma.alcalenWorkflowTriggerBridgeF67,
     deps.prisma.alcalenUsageLedger
