@@ -68,7 +68,7 @@ runDurabilityChecks(
     }) => {
       const record = await create();
       await patch(record, { status: "APPROVED", approvalDecision: "APPROVE" }, 403);
-      const review = async (id: string, role: "admin" | "operator", version = 1) =>
+      const review = async (id: string, role: "admin" | "operator", version = 1, bookingId = "bk-42") =>
         alias.PATCH(
           new Request("https://calendar.example.invalid/api/v2/alcalen/mcp-gateway", {
             method: "PATCH",
@@ -82,6 +82,7 @@ runDurabilityChecks(
               expectedVersion: version,
               status: "APPROVED",
               approvalDecision: "APPROVE",
+              reviewedArguments: { notifyHost: true, delayMinutes: 30, bookingId },
             }),
           })
         );
@@ -90,11 +91,17 @@ runDurabilityChecks(
       vi.stubEnv("ALCALEN_MCP_GRANTS", "[]");
       expect((await review("reviewer", "admin")).status).toBe(403);
       vi.stubEnv("ALCALEN_MCP_GRANTS", active);
+      expect((await review("reviewer", "admin", 1, "different-booking")).status).toBe(409);
       const responses = await Promise.all([review("reviewer-a", "admin"), review("reviewer-b", "admin")]);
       expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
       const saved = await read(record.id);
       const winner = responses[0].status === 200 ? "reviewer-a" : "reviewer-b";
       expect(JSON.parse(saved.payloadJson)).toMatchObject({ approvalState: "APPROVED", reviewedBy: winner });
+      expect(saved.payloadJson).not.toContain("bk-42");
+      expect(JSON.parse(saved.payloadJson)).toMatchObject({
+        reviewedVersion: 1,
+        decisionProof: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
       expect((await review("reviewer", "admin", 2)).status).toBe(409);
     },
   }

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
@@ -12,6 +12,7 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { signReview } from "./review-proof";
 
 const jsonSchemaPropertySchema = z
   .object({
@@ -175,10 +176,12 @@ const mcpGatewayUpdateSchema = z
     status: z.enum(["PENDING_APPROVAL", "APPROVED", "REJECTED"]).optional(),
     approvalDecision: z.enum(["APPROVE", "REJECT"]).optional(),
     reviewerNote: z.string().max(500).optional(),
+    reviewedArguments: z.record(z.union([z.string(), z.number().finite(), z.boolean()])).optional(),
   })
   .strict()
   .refine(
     (input) =>
+      (input.reviewedArguments === undefined || input.status === "APPROVED") &&
       (input.status === "APPROVED") === (input.approvalDecision === "APPROVE") &&
       (input.approvalDecision !== "REJECT" || input.status === "REJECTED"),
     "Decision and approval status disagree"
@@ -222,8 +225,22 @@ function hasActiveCapability(data: Record<string, unknown>, tenantId: string) {
     return false;
   }
 }
+function argumentProof(secret: string, tenant: string, requester: string, args: Record<string, unknown>) {
+  const sorted = Object.keys(args)
+    .sort()
+    .map((k) => [k, args[k]]);
+  return createHmac("sha256", secret)
+    .update(JSON.stringify(["mcp.arguments.v2", tenant, requester, sorted]))
+    .digest("hex");
+}
 class InvocationRepository extends PrismaAlcalenStateRepository {
   reviewerId?: string;
+  constructor(
+    model: McpGatewayPrismaDeps["prisma"],
+    private readonly secret: string
+  ) {
+    super("R18-F12", model.alcalenMcpToolInvocationF12, model.alcalenUsageLedger);
+  }
   override async updateWithOptimisticLock(
     params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
   ) {
@@ -245,11 +262,43 @@ class InvocationRepository extends PrismaAlcalenStateRepository {
           "CAPABILITY_DENIED",
           "Capability has expired or been withdrawn"
         );
+      const args = params.payload.reviewedArguments;
+      if (
+        params.status === "APPROVED" &&
+        (!args ||
+          data.argumentProofVersion !== 2 ||
+          argumentProof(this.secret, params.tenantId, data.requesterId, args as Record<string, unknown>) !==
+            data.argumentDigest)
+      )
+        return conflict;
+      const operation = JSON.stringify([
+        data.serverId,
+        data.toolName,
+        data.toolVersion,
+        data.riskTier,
+        data.requiredScope,
+        data.capabilityTokenDigest,
+        data.schemaFingerprint,
+        data.argumentDigest,
+      ]);
+      const decision = params.status === "APPROVED" ? "APPROVE" : "REJECT";
+      const receipt = signReview(
+        {
+          kind: "tool",
+          tenantId: params.tenantId,
+          id: row.id,
+          expectedVersion: row.version,
+          requesterId: data.requesterId,
+          reviewerId: this.reviewerId,
+          operation,
+          decision,
+        },
+        this.secret
+      );
       return super.updateWithOptimisticLock({
         ...params,
         payload: {
-          reviewedBy: this.reviewerId,
-          reviewedAt: new Date().toISOString(),
+          ...receipt,
           reviewerNote: params.payload.reviewerNote ?? null,
           approvalState: params.status,
           approvalDecision: params.status === "APPROVED" ? "APPROVE" : "REJECT",
@@ -262,12 +311,7 @@ class InvocationRepository extends PrismaAlcalenStateRepository {
   }
 }
 function invocationHandlers(deps: McpGatewayPrismaDeps, review = false) {
-  const repository = new InvocationRepository(
-    "R18-F12",
-    deps.prisma.alcalenMcpToolInvocationF12,
-    deps.prisma.alcalenUsageLedger
-  );
-
+  const repository = new InvocationRepository(deps.prisma, deps.signingSecret);
   const base = createAlcalenFeatureRouteHandlers<McpGatewayCreateInput, McpGatewayUpdateInput>({
     featureId: "R18-F12",
     eventType: "com.meridian.r18.typed_mcp_server_tool_schema_contract.v1",
@@ -316,7 +360,8 @@ function invocationHandlers(deps: McpGatewayPrismaDeps, review = false) {
         toolName: input.toolName,
         toolVersion: input.toolVersion,
         schemaFingerprint,
-        argumentDigest: digest(JSON.stringify(input.arguments)),
+        argumentDigest: argumentProof(deps.signingSecret, actor.tenantId, actor.actorId, input.arguments),
+        argumentProofVersion: 2,
         requiredScope: input.requiredScope,
         capabilityAuthorized: capability.authorized,
         capabilityTokenDigest: capability.capabilityTokenDigest,
