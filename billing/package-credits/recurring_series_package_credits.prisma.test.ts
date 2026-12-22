@@ -165,7 +165,18 @@ function createPackageCreditHarness() {
   };
 
   const resolveAuth = createDbAlcalenAuthResolver({ prisma, signingSecret: SECRET });
-  const deps: RecurringPackageCreditPrismaDeps = { prisma, resolveAuth, signingSecret: SECRET };
+  const deps: RecurringPackageCreditPrismaDeps = {
+    prisma,
+    resolveAuth,
+    signingSecret: SECRET,
+    lockCreditHistory: async (tenantId, packageId) =>
+      rows.filter(
+        (row) =>
+          row.tenantId === tenantId &&
+          JSON.parse(row.payloadJson).packageId === packageId &&
+          JSON.parse(row.payloadJson).ledgerAction === "REDEEM_SERIES_SESSIONS"
+      ),
+  };
   return { handlers: createRecurringPackageCreditPrismaRouteHandlers(deps), rows, ledger };
 }
 
@@ -327,7 +338,7 @@ describe("R18-F57 Recurring Series & Package Credits", () => {
       new Request("https://alcalen.test/api/v2/alcalen/recurring-series-package-credits", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 9, status: "REFUNDED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 9, status: "ACTIVE" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -336,7 +347,7 @@ describe("R18-F57 Recurring Series & Package Credits", () => {
       new Request("https://alcalen.test/api/v2/alcalen/recurring-series-package-credits", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "EXHAUSTED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patched.status).toBe(200);

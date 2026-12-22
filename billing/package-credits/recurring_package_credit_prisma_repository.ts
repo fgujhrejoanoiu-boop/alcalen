@@ -7,13 +7,14 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 
 const recurringPackageCreditCreateSchema = z
   .object({
-    packageId: z.string().min(1).max(128),
+    packageId: z.string().trim().min(1).max(128),
     clientId: z.string().min(1).max(128),
     totalCredits: z.number().int().min(1).max(10_000),
     redeemedCredits: z.number().int().min(0).max(10_000).default(0),
@@ -57,16 +58,20 @@ const recurringPackageCreditCreateSchema = z
 const recurringPackageCreditUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "EXHAUSTED", "REFUNDED", "EXPIRED", "BLOCKED_OVER_REDEMPTION"]).optional(),
-  redeemedCredits: z.number().int().min(0).max(10_000).optional(),
-  requestedSessions: z.number().int().min(1).max(1_000).optional(),
-  expiresAtIso: z.string().datetime().optional(),
+  status: z.enum(["ACTIVE"]).optional(),
+  redeemedCredits: z.never().optional(),
+  requestedSessions: z.never().optional(),
+  expiresAtIso: z.never().optional(),
 });
 
 type RecurringPackageCreditCreateInput = z.infer<typeof recurringPackageCreditCreateSchema>;
 type RecurringPackageCreditUpdateInput = z.infer<typeof recurringPackageCreditUpdateSchema>;
 
 interface RecurringPackageCreditPrismaDeps {
+  lockCreditHistory: (
+    tenantId: string,
+    packageId: string
+  ) => Promise<Array<{ idempotencyKey: string; payloadJson: string }>>;
   prisma: Pick<AlcalenBatch12PrismaClient, "alcalenRecurringPackageCreditF57" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -159,12 +164,63 @@ function evaluatePackageCreditLedger(input: {
   };
 }
 
-function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageCreditPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+async function lockCreditHistory(
+  tx: import("@calcom/prisma").PrismaTransaction,
+  tenantId: string,
+  packageId: string
+) {
+  // Keep soft-deleted debits in the balance. Hiding a schedule never issues a refund.
+  const key = JSON.stringify(["package-credits-v1", tenantId, packageId]);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`;
+  return tx.$queryRaw<
+    Array<{ idempotencyKey: string; payloadJson: string }>
+  >`SELECT "idempotencyKey","payloadJson" FROM "alcalen_recurring_package_credits_f57" WHERE "tenantId"=${tenantId} AND "payloadJson"::jsonb->>'packageId'=${packageId} AND "payloadJson"::jsonb->>'ledgerAction'='REDEEM_SERIES_SESSIONS'`;
+}
+function creditRepository(deps: RecurringPackageCreditPrismaDeps) {
+  class SeriesRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const value = params.payload;
+      if (value.ledgerAction !== "REDEEM_SERIES_SESSIONS") return super.createOrDeduplicate(params);
+      const rows = await deps.lockCreditHistory(params.tenantId, String(value.packageId));
+      if (rows.some((row) => row.idempotencyKey === params.idempotencyKey))
+        return super.createOrDeduplicate(params);
+      if (typeof value.expiresAtIso === "string" && Date.parse(value.expiresAtIso) <= Date.now())
+        throw new AlcalenDomainInvariantError(409, "PACKAGE_EXPIRED", "The package has expired");
+      let spent = 0;
+      for (const row of rows) {
+        const prior = JSON.parse(row.payloadJson);
+        if (
+          prior.totalCredits !== value.totalCredits ||
+          prior.clientId !== value.clientId ||
+          prior.expiresAtIso !== value.expiresAtIso ||
+          prior.r20InvoiceRef !== value.r20InvoiceRef ||
+          prior.r26ContactId !== value.r26ContactId
+        )
+          throw new AlcalenDomainInvariantError(409, "PACKAGE_MISMATCH", "The package terms have changed");
+        const next = prior.redeemedCredits + prior.requestedSessions;
+        if (!Number.isSafeInteger(next))
+          throw new AlcalenDomainInvariantError(409, "PACKAGE_INVALID", "Invalid package balance");
+        spent = Math.max(spent, next);
+      }
+      if (rows.length && value.redeemedCredits !== spent)
+        throw new AlcalenDomainInvariantError(
+          409,
+          "STALE_CREDIT_BALANCE",
+          "Refresh the package balance before redemption"
+        );
+      return super.createOrDeduplicate(params);
+    }
+  }
+  return new SeriesRepository(
     "R18-F57",
     deps.prisma.alcalenRecurringPackageCreditF57,
     deps.prisma.alcalenUsageLedger
   );
+}
+function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageCreditPrismaDeps) {
+  const repository = creditRepository(deps);
 
   return createAlcalenFeatureRouteHandlers<
     RecurringPackageCreditCreateInput,
@@ -233,6 +289,7 @@ function createRecurringPackageCreditPrismaRouteHandlers(deps: RecurringPackageC
 }
 
 export {
+  lockCreditHistory,
   createRecurringPackageCreditPrismaRouteHandlers,
   evaluatePackageCreditLedger,
   recurringPackageCreditCreateSchema,
