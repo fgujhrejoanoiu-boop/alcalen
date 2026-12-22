@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { DateTime } from "luxon";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch13PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -41,6 +42,7 @@ const travelTimezoneOverrideCreateSchema = z
           return false;
         }
       }, "Unknown time zone"),
+    availabilityInstants: z.array(z.string().datetime()).max(100).optional(),
     tripStartIso: z.string().datetime(),
     tripEndIso: z.string().datetime(),
     geoCountryCode: z
@@ -132,6 +134,7 @@ function evaluateTravelTimezoneOverride(
     input.workingHoursEnd,
     input.autoRevertEnabled,
     input.dstTransitionSafe,
+    input.availabilityInstants ?? [],
   ]);
   const overrideDigest = createHash("sha256").update(canonical).digest("hex");
   const scheduleSignature = createHmac("sha256", signingSecret).update(overrideDigest).digest("hex");
@@ -145,6 +148,21 @@ function evaluateTravelTimezoneOverride(
   };
 }
 
+function projectAvailability(input: TravelTimezoneOverrideCreateInput) {
+  const from = Date.parse(input.tripStartIso),
+    to = Date.parse(input.tripEndIso);
+  const start = input.workingHoursStart,
+    end = input.workingHoursEnd;
+  return (input.availabilityInstants ?? []).map((instant) => {
+    const ms = Date.parse(instant);
+    const traveling = from <= ms && ms < to;
+    const zone = traveling ? input.travelTimezone : input.homeTimezone;
+    const local = DateTime.fromMillis(ms, { zone });
+    const time = local.toFormat("HH:mm", { locale: "en-US" });
+    const inWorkingHours = start < end ? time >= start && time < end : time >= start || time < end;
+    return { instant, zone, traveling, localTime: time, offsetMinutes: local.offset, inWorkingHours };
+  });
+}
 function buildTravelTimezonePayload(
   input: TravelTimezoneOverrideCreateInput,
   tenantId: string,
@@ -155,6 +173,8 @@ function buildTravelTimezonePayload(
   return {
     contractVersion: "internal.core.v1",
     featureId: "R18-F61",
+    availabilityInstants: input.availabilityInstants,
+    workingTimeProjection: projectAvailability(input),
     hostUserId: input.hostUserId,
     homeTimezone: input.homeTimezone,
     travelTimezone: input.travelTimezone,
@@ -219,7 +239,13 @@ function createTravelTimezoneOverridePrismaRouteHandlers(deps: TravelTimezoneOve
       if (params.status === "REVERTED")
         return super.updateWithOptimisticLock({
           ...params,
-          payload: { scheduleSignature: null, overrideDigest: null, timezoneChanged: false },
+          payload: {
+            scheduleSignature: null,
+            overrideDigest: null,
+            timezoneChanged: false,
+            workingTimeProjection: [],
+            availabilityInstants: [],
+          },
         });
       const prior = JSON.parse(row.payloadJson);
       const parsed = travelTimezoneOverrideCreateSchema.safeParse({ ...prior, ...params.payload });
@@ -260,6 +286,7 @@ function createTravelTimezoneOverridePrismaRouteHandlers(deps: TravelTimezoneOve
 }
 
 export {
+  projectAvailability,
   reserveTravelWindow,
   createTravelTimezoneOverridePrismaRouteHandlers,
   evaluateTravelTimezoneOverride,

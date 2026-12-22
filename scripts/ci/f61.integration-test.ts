@@ -26,6 +26,23 @@ runDurabilityChecks(
     ],
   },
   {
+    "recomputes proposed hours on zone edits and discards projections on reversal": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create({ availabilityInstants: ["2027-03-02T00:00:00Z"] });
+      expect(JSON.parse(row.payloadJson).workingTimeProjection[0]).toMatchObject({
+        localTime: "09:00",
+        inWorkingHours: true,
+      });
+      const changed = await patch(row, { travelTimezone: "Europe/Berlin" });
+      expect(JSON.parse(changed.payloadJson).workingTimeProjection[0]).toMatchObject({
+        localTime: "01:00",
+        inWorkingHours: false,
+      });
+      const reverted = await patch(changed, { status: "REVERTED" });
+      expect(JSON.parse(reverted.payloadJson).workingTimeProjection).toEqual([]);
+    },
     "accepts adjacent trips while serializing same-host overlap across keys": async ({
       tenantId,
       secret,
