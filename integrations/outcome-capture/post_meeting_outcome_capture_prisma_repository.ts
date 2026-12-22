@@ -47,11 +47,9 @@ const postMeetingOutcomeCreateSchema = z.object({
 const postMeetingOutcomeUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z
-    .enum(["ACTIVE", "VERIFIED", "LOGGED", "FALLBACK_SENT", "REVOKED", "DEGRADED_FALLBACK"])
-    .optional(),
-  autoDispositionTag: z.enum(AUTO_DISPOSITION_TAGS).optional(),
-  autoLoggedRatePct: z.number().min(0).max(100).optional(),
+  status: z.enum(["ACTIVE", "REVOKED", "DEGRADED_FALLBACK"]).optional(),
+  autoDispositionTag: z.never().optional(),
+  autoLoggedRatePct: z.never().optional(),
 });
 
 type PostMeetingOutcomeCreateInput = z.infer<typeof postMeetingOutcomeCreateSchema>;
@@ -156,7 +154,34 @@ function buildOutcomeCapturePayload(
 }
 
 function createPostMeetingOutcomeCapturePrismaRouteHandlers(deps: PostMeetingOutcomeCapturePrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "REVOKED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "REVOKED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            bookingId: null,
+            r10RecapId: null,
+            r26DealId: null,
+            crmWebhookUrl: null,
+            r04TranscriptAvailable: false,
+            recordingConsentVerified: false,
+            autoDispositionTag: null,
+            fallbackEmailRequired: false,
+            outcomeDigest: null,
+            webhookSignature: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F77",
     deps.prisma.alcalenOutcomeCaptureF77,
     deps.prisma.alcalenUsageLedger

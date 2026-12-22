@@ -207,7 +207,7 @@ describe("R18-F77 Post-Meeting R10/R04 Outcome Capture Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/post-meeting-outcome-capture", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "LOGGED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchRes.status).toBe(200);

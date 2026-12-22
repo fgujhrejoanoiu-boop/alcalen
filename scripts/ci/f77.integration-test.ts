@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/post-meeting-outcome-capture/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/post-meeting-r10-r04-outcome-capture/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F77",
   ["post-meeting-outcome-capture", primary],
   ["post-meeting-r10-r04-outcome-capture", alias],
@@ -21,5 +22,23 @@ verifyFeatureRoutes(
       [{ crmWebhookUrl: "https://crm.example.com/hook?token=personal" }, 400],
       [{ crmWebhookUrl: "https://user@crm.example.com/hook" }, 400],
     ],
+  },
+  {
+    "prevents reactivation after REVOKED": async ({ create, patch }) => {
+      const row = await create();
+      for (const status of ["VERIFIED", "LOGGED", "FALLBACK_SENT"]) await patch(row, { status }, 400);
+      await patch(row, { autoLoggedRatePct: 100 }, 400);
+      const closed = await patch(row, { status: "REVOKED" });
+      expect(closed.status).toBe("REVOKED");
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        bookingId: null,
+        r10RecapId: null,
+        r26DealId: null,
+        crmWebhookUrl: null,
+        recordingConsentVerified: false,
+        webhookSignature: null,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );
