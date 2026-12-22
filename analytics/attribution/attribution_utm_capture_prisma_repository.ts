@@ -42,11 +42,11 @@ const attributionUtmCaptureCreateSchema = z.object({
 const attributionUtmCaptureUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "GDPR_REDACTED", "FIRST_PARTY_QUERY_PASS", "ARCHIVED"]).optional(),
+  status: z.enum(["ACTIVE", "GDPR_REDACTED", "ARCHIVED"]).optional(),
   gdprConsentGranted: z.literal(false).optional(),
-  itpCookieStripped: z.boolean().optional(),
-  r26DealId: z.string().min(1).max(128).optional(),
-  r07RoasMetricKey: z.string().min(1).max(128).optional(),
+  itpCookieStripped: z.never().optional(),
+  r26DealId: z.never().optional(),
+  r07RoasMetricKey: z.never().optional(),
 });
 
 type AttributionUtmCaptureCreateInput = z.infer<typeof attributionUtmCaptureCreateSchema>;
@@ -181,18 +181,23 @@ function createAttributionUtmCapturePrismaRouteHandlers(deps: AttributionUtmCapt
     ) {
       const prior = await this.findActiveById(params.tenantId, params.id);
       if (!prior) return { updated: false, reason: "NOT_FOUND" } as const;
-      if (prior.version !== params.expectedVersion)
+      if (
+        prior.version !== params.expectedVersion ||
+        prior.status === "GDPR_REDACTED" ||
+        prior.status === "ARCHIVED"
+      )
         return { updated: false, reason: "VERSION_CONFLICT" } as const;
       const value = JSON.parse(prior.payloadJson);
       if (
         value.gdprConsentGranted &&
         params.payload.gdprConsentGranted !== false &&
-        params.status !== "GDPR_REDACTED"
+        params.status !== "GDPR_REDACTED" &&
+        params.status !== "ARCHIVED"
       )
         return super.updateWithOptimisticLock(params);
       return super.updateWithOptimisticLock({
         ...params,
-        status: "GDPR_REDACTED",
+        status: params.status === "ARCHIVED" ? "ARCHIVED" : "GDPR_REDACTED",
         payload: {
           gdprConsentGranted: false,
           bookingUrl: new URL(value.bookingUrl).origin,
@@ -201,6 +206,12 @@ function createAttributionUtmCapturePrismaRouteHandlers(deps: AttributionUtmCapt
           utmTerm: null,
           utmContent: null,
           r26DealId: null,
+          r07RoasMetricKey: null,
+          utmSource: null,
+          utmMedium: null,
+          utmCampaign: null,
+          aggregateCampaignChannel: null,
+          utmRetentionPct: 0,
           roasAttestationHmac: null,
           attributionDigest: null,
           firstPartyQueryPassActive: false,
@@ -241,6 +252,12 @@ function createAttributionUtmCapturePrismaRouteHandlers(deps: AttributionUtmCapt
         ...(!input.gdprConsentGranted
           ? {
               r26DealId: null,
+              r07RoasMetricKey: null,
+              utmSource: null,
+              utmMedium: null,
+              utmCampaign: null,
+              aggregateCampaignChannel: null,
+              utmRetentionPct: 0,
               roasAttestationHmac: null,
               attributionDigest: null,
               firstPartyQueryPassActive: false,
