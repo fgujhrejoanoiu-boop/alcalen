@@ -3,12 +3,18 @@ import type { CalendarCacheEvent } from "@calcom/prisma/client";
 /**
  * Repository to handle calendar cache
  */
+export type CachedEventChange = Pick<
+  CalendarCacheEvent,
+  "selectedCalendarId" | "externalId" | "start" | "end" | "externalEtag"
+> &
+  Partial<CalendarCacheEvent>;
+export type CalendarRemoval = Pick<CalendarCacheEvent, "externalId" | "selectedCalendarId">;
 export interface ICalendarCacheEventRepository {
   /**
    * Upserts many events
    * @param events the list of events to upsert
    */
-  upsertMany(events: Partial<CalendarCacheEvent>[]): Promise<unknown>;
+  upsertMany(events: CachedEventChange[], removals?: CalendarRemoval[]): Promise<unknown>;
 
   /**
    * Deletes many events
