@@ -263,7 +263,7 @@ function decodeRecord(raw: unknown): CrudRecord {
 export class CrudTransport {
   constructor(
     private readonly auth: AuthConfig,
-    private readonly send: typeof fetch = globalThis.fetch
+    private readonly send: typeof fetch = globalThis.fetch.bind(globalThis)
   ) {}
   private async request(
     url: string,
