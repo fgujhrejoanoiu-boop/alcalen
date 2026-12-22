@@ -540,11 +540,13 @@ function CrmLeadQualificationPanelWorkspace(scope: TeamScope) {
           };
         },
         summary: (data) =>
-          String(data.companyDomain) +
-          " · " +
-          String(data.qualificationTier) +
-          " · " +
-          (data.ownerUserId ? "Owner " + String(data.ownerUserId) : String(data.decision)),
+          data.decision === "blocked"
+            ? "Consent withdrawn"
+            : String(data.companyDomain) +
+              " · " +
+              String(data.qualificationTier) +
+              " · " +
+              (data.ownerUserId ? "Owner " + String(data.ownerUserId) : String(data.decision)),
         edit: (item) =>
           item.status === "DISQUALIFIED"
             ? null

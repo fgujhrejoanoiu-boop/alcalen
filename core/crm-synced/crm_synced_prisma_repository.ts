@@ -8,6 +8,7 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   type AlcalenRouteRuntimeConfig,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
@@ -68,35 +69,68 @@ function extractRoutingDag(input: CrmLeadCreateInput): { nodes: string[]; edges:
   return null;
 }
 
-function createCrmSyncedPrismaRouteHandlers(deps: CrmSyncedPrismaHandlerDeps) {
-  class LeadRepository extends PrismaAlcalenStateRepository {
-    override async updateWithOptimisticLock(
-      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
-    ) {
-      const row = await this.findActiveById(params.tenantId, params.id);
-      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
-      if (row.status === "DISQUALIFIED" || row.version !== params.expectedVersion)
-        return { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (params.payload.gdprConsentGranted === false || params.status === "DISQUALIFIED") {
-        return super.updateWithOptimisticLock({
-          ...params,
-          status: "DISQUALIFIED",
-          payload: {
-            gdprConsentGranted: false,
-            decision: "blocked",
-            ownerUserId: null,
-            consentVersion: null,
-            verifiedAt: null,
-            leadHash: null,
-            bookingUid: null,
-            routingNodes: [],
-            routingEdges: [],
-          },
-        });
-      }
-      return super.updateWithOptimisticLock(params);
-    }
+class LeadRepository extends PrismaAlcalenStateRepository {
+  override async createOrDeduplicate(
+    params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+  ) {
+    const saved = await super.createOrDeduplicate(params);
+    if (!saved.deduplicated) return saved;
+    const decision = JSON.parse(saved.record.payloadJson);
+    if (saved.record.status === "DISQUALIFIED" || decision.decision === "blocked")
+      throw new AlcalenDomainInvariantError(
+        403,
+        "CONSENT_WITHDRAWN",
+        "Lead routing permission has been withdrawn"
+      );
+    if (decision.decision !== "qualified") return saved;
+    const current = await params.prepare?.();
+    if (
+      !current ||
+      current.decision !== "qualified" ||
+      current.ownerUserId !== decision.ownerUserId ||
+      current.bookingUid !== decision.bookingUid ||
+      current.consentVersion !== decision.consentVersion
+    )
+      throw new AlcalenDomainInvariantError(
+        409,
+        "CRM_ROUTING_CHANGED",
+        "Owner or booking changed. Qualify the lead again."
+      );
+    return saved;
   }
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const row = await this.findActiveById(params.tenantId, params.id);
+    if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+    if (row.status === "DISQUALIFIED" || row.version !== params.expectedVersion)
+      return { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (params.payload.gdprConsentGranted === false || params.status === "DISQUALIFIED") {
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: "DISQUALIFIED",
+        payload: {
+          gdprConsentGranted: false,
+          decision: "blocked",
+          ownerUserId: null,
+          consentVersion: null,
+          verifiedAt: null,
+          leadHash: null,
+          companyDomain: null,
+          annualContractValueUsd: null,
+          qualifiedByActorId: null,
+          qualificationTier: null,
+          bookingUid: null,
+          routingNodes: [],
+          routingEdges: [],
+        },
+      });
+    }
+    return super.updateWithOptimisticLock(params);
+  }
+}
+
+function createCrmSyncedPrismaRouteHandlers(deps: CrmSyncedPrismaHandlerDeps) {
   const repository = new LeadRepository(
     "R18-F02",
     deps.prisma.alcalenCoreF02State,

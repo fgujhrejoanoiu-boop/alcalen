@@ -119,20 +119,15 @@ async function qualifyBooking(
   const key = credentialSchema.parse(credentials[0].key);
   if (key.expiryDate <= Date.now() + 1200) throw Error("CRM credential requires renewal");
   const email = await readHubSpotOwner(input.leadEmail, key.accessToken);
-  const owners = await tx.membership.findMany({
-    where: {
-      teamId: booking.teamId,
-      accepted: true,
-      user: { locked: false, email: { equals: email, mode: "insensitive" } },
-    },
-    take: 2,
-    select: { userId: true },
-  });
+  const owners = await tx.$queryRaw<
+    { userId: number }[]
+  >`SELECT m."userId" FROM "Membership" m JOIN users u ON u.id=m."userId" WHERE m."teamId"=${booking.teamId} AND m.accepted AND NOT u.locked AND lower(u.email)=lower(${email}) ORDER BY m."userId" LIMIT 2 FOR SHARE OF m,u`;
   if (owners.length !== 1) stale();
   return {
     ...payload,
     bookingUid: input.bookingUid,
     ownerUserId: owners[0].userId,
+    gdprConsentGranted: true,
     consentVersion: input.consentVersion,
     decision: "qualified",
     verifiedAt: new Date().toISOString(),
