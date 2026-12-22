@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import type { Batch4AuthConfig, Batch4CrudRecord } from "./AlcalenBatch4CrudClient";
@@ -10,6 +9,7 @@ import {
   reduceBatch4CrudState,
 } from "./AlcalenBatch4CrudClient";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, type TeamScope } from "./BookingWorkspace";
 
 const SDK_V1_ENDPOINT = BATCH4_ENDPOINTS.f16;
 
@@ -312,6 +312,81 @@ function SdkV1CrudPanel(props: SdkV1CrudPanelProps): ReactElement {
     </section>
   );
 }
+
+function SdkV1CrudPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "sdk-v1",
+        title: "SDK manifests",
+        description:
+          "Review a v1 contract against the recorded changes and measured overhead. Revoking the manifest clears its scopes and signature.",
+        submit: "Register manifest",
+        fields: (
+          <>
+            <label className="grid gap-2 font-medium text-sm">
+              SDK language
+              <select
+                className="rounded-md border border-default bg-default px-3 py-2 font-normal"
+                name="language">
+                <option value="typescript">TypeScript</option>
+                <option value="python">Python</option>
+                <option value="go">Go</option>
+                <option value="java">Java</option>
+              </select>
+            </label>
+            <label className="grid gap-2 font-medium text-sm">
+              Protocol
+              <select
+                className="rounded-md border border-default bg-default px-3 py-2 font-normal"
+                name="protocol">
+                <option value="dual">OpenAPI and gRPC</option>
+                <option value="openapi">OpenAPI</option>
+                <option value="grpc">gRPC</option>
+              </select>
+            </label>
+            <InputField label="Specification ID" name="spec" minLength={2} maxLength={128} />
+            <InputField label="Schema revision" name="revision" minLength={2} maxLength={128} />
+            <InputField label="API scopes" name="scopes" placeholder="bookings:read, bookings:write" />
+            <InputField label="Detected breaking changes" name="breaks" type="number" min={0} />
+            <InputField label="Gateway overhead in ms" name="latency" type="number" min={0} step="any" />
+          </>
+        ),
+        payload: (form) => {
+          const scopes = field(form, "scopes")
+            .split(",")
+            .map((s) => s.trim());
+          if (scopes.some((s) => !/^[a-z0-9_.-]+:[a-z0-9_.-]+$/.test(s)))
+            throw Error("Use comma-separated scopes such as bookings:read.");
+          return {
+            sdkLanguage: field(form, "language"),
+            protocol: field(form, "protocol"),
+            schemaSpecId: field(form, "spec"),
+            schemaRevision: field(form, "revision"),
+            apiKeyScopes: scopes,
+            breakingChangesCount: Number(field(form, "breaks")),
+            gatewayOverheadMs: Number(field(form, "latency")),
+          };
+        },
+        summary: (data) =>
+          [
+            data.schemaSpecId,
+            data.schemaRevision,
+            data.sdkLanguage,
+            data.compatibilityStatus,
+            Array.isArray(data.apiKeyScopes) && data.apiKeyScopes.length
+              ? data.apiKeyScopes.join(", ")
+              : "No active scopes",
+          ].join(" · "),
+        edit: (item) =>
+          item.status === "REVOKED" ? null : { label: "Revoke manifest", changes: { status: "REVOKED" } },
+        removeLabel: "Remove manifest",
+      }}
+    />
+  );
+}
+export { SdkV1CrudPanelWorkspace };
 
 export { SDK_V1_ENDPOINT, SdkV1CrudPanel };
 export type { SdkV1CrudPanelProps };
