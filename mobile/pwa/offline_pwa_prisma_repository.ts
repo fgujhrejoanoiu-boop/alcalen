@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch7PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -11,6 +12,7 @@ import {
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { conflict as invalidDevice, receiveBatch } from "./device-cursor";
 
 const SLA_TARGET_LIGHTHOUSE_SCORE = 95;
 const CONTRACT_VERSION = "internal.core.v1";
@@ -91,6 +93,7 @@ interface MutationReconciliationResult {
 }
 
 interface OfflinePwaPrismaDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch7PrismaClient, "alcalenMobileSyncCursorF34" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -213,6 +216,18 @@ function buildOfflinePwaPayload(
 
 function createOfflinePwaPrismaRouteHandlers(deps: OfflinePwaPrismaDeps) {
   class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (
+        result.deduplicated &&
+        params.tenantId.startsWith("team-") &&
+        JSON.parse(result.record.payloadJson).deviceOwner !== params.payload.deviceOwner
+      )
+        invalidDevice();
+      return result;
+    }
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
@@ -220,6 +235,7 @@ function createOfflinePwaPrismaRouteHandlers(deps: OfflinePwaPrismaDeps) {
       if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
       const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
       if (row.version !== params.expectedVersion) return conflict;
+      if (params.status === "SYNCED" && params.tenantId.startsWith("team-")) return conflict;
       if (params.status === "SYNCED" && JSON.parse(row.payloadJson).reconciliation?.hasConflicts !== false)
         return conflict;
       const score = params.payload.lighthousePwaScore;
@@ -250,8 +266,15 @@ function createOfflinePwaPrismaRouteHandlers(deps: OfflinePwaPrismaDeps) {
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.syncNodes && input.syncEdges ? { nodes: input.syncNodes, edges: input.syncEdges } : null,
-    computeDomainPayload: (input, actor, degraded) =>
-      buildOfflinePwaPayload(input, actor.tenantId, deps.signingSecret, degraded),
+    prepareCreate: async (input, actor, payload) => {
+      if (!actor.tenantId.startsWith("team-")) return { ...payload, deliveryState: "PREVIEW" };
+      const receipt = await receiveBatch(deps.transaction, actor.tenantId, actor.actorId, input);
+      return { ...payload, ...receipt };
+    },
+    computeDomainPayload: (input, actor, degraded) => ({
+      ...buildOfflinePwaPayload(input, actor.tenantId, deps.signingSecret, degraded),
+      deviceOwner: actor.actorId,
+    }),
   });
 }
 
