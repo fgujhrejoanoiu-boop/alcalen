@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useReducer, useState } from "react";
 import type { AlcalenCrudRecord } from "./AlcalenBatch2CrudClient";
@@ -11,6 +10,7 @@ import {
   reduceCrudState,
 } from "./AlcalenBatch2CrudClient";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, type TeamScope } from "./BookingWorkspace";
 
 const R22_REBAC_ENDPOINT = "/api/v2/alcalen/r22-authzed-rebac-tenant-isolation";
 
@@ -275,6 +275,55 @@ function R22RebacCrudPanel(props: R22RebacCrudPanelProps): ReactElement {
     </section>
   );
 }
+
+function R22RebacCrudPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "rebac",
+        title: "Team permissions",
+        description:
+          "Record or revoke a relationship for an accepted team member. This does not change their team membership role.",
+        submit: "Record permission",
+        fields: (
+          <>
+            <InputField name="user" label="Member ID or me" maxLength={10} />
+            <label className="grid gap-2 font-medium text-sm">
+              Permission
+              <select
+                className="rounded-md border border-default bg-default px-3 py-2 font-normal"
+                name="relation">
+                <option value="viewer">Viewer</option>
+                <option value="editor">Editor</option>
+                <option value="auditor">Auditor</option>
+                <option value="admin">Administrator</option>
+                <option value="owner">Owner</option>
+              </select>
+            </label>
+          </>
+        ),
+        payload: (form) => {
+          const id = field(form, "user");
+          if (id !== "me" && (!/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647))
+            throw Error("Use a positive user ID or me.");
+          return {
+            subjectType: "user",
+            subjectId: id === "me" ? id : "user-" + id,
+            relation: field(form, "relation"),
+            objectType: "team",
+            objectId: "team-" + scope.teamId,
+          };
+        },
+        summary: (data) => String(data.tupleString),
+        edit: (item) =>
+          item.status === "REVOKED" ? null : { label: "Revoke permission", changes: { status: "REVOKED" } },
+        removeLabel: "Remove relationship",
+      }}
+    />
+  );
+}
+export { R22RebacCrudPanelWorkspace };
 
 export { R22_REBAC_ENDPOINT, R22RebacCrudPanel };
 export type { R22RebacCrudPanelProps };

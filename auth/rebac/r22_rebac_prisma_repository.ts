@@ -68,6 +68,9 @@ function evaluateRebacPermission(grantedRelation: RebacRelation, requiredRelatio
   return RELATION_PERMISSION_MATRIX[grantedRelation].has(requiredRelation);
 }
 
+function grantSubject(input: R22RebacCreateInput, actorId: string) {
+  return input.subjectType === "user" && input.subjectId === "me" ? actorId : input.subjectId;
+}
 function createR22RebacPrismaRouteHandlers(deps: R22RebacPrismaDeps) {
   class GrantRepository extends PrismaAlcalenStateRepository {
     override async createOrDeduplicate(
@@ -123,11 +126,16 @@ function createR22RebacPrismaRouteHandlers(deps: R22RebacPrismaDeps) {
         : null,
     prepareCreate: async (input, actor, payload) => {
       if (!deps.transaction) throw Error("Relationship mutations require a transaction");
-      const consistencyToken = await validateGrant(deps.transaction, actor, input, deps.signingSecret);
+      const consistencyToken = await validateGrant(
+        deps.transaction,
+        actor,
+        { ...input, subjectId: grantSubject(input, actor.actorId) },
+        deps.signingSecret
+      );
       return { ...payload, consistencyToken };
     },
     computeDomainPayload: (input, actor, degraded) => {
-      const tupleString = `${actor.tenantId}:${input.objectType}:${input.objectId}#${input.relation}@${input.subjectType}:${input.subjectId}`;
+      const tupleString = `${actor.tenantId}:${input.objectType}:${input.objectId}#${input.relation}@${input.subjectType}:${grantSubject(input, actor.actorId)}`;
       const zedTokenProof = createHmac("sha256", deps.signingSecret)
         .update(tupleString, "utf8")
         .digest("hex");

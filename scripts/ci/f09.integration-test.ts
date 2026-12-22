@@ -3,6 +3,10 @@ import { prisma } from "@calcom/prisma";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
+import {
+  registerGlobalAlcalenPrismaClient,
+  resetGlobalAlcalenPrismaClientForTests,
+} from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-bootstrap";
 import * as primary from "../../apps/web/app/api/v2/alcalen/r22-authzed-rebac-tenant-isolation/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/rebac/route";
 
@@ -115,4 +119,57 @@ it("invalidates grant proofs on revocation, including duplicate POSTs", async ()
   expect((await revoke(2)).status).toBe(409);
   expect((await call(alias, "POST", input, key)).status).toBe(409);
   expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(2);
+});
+
+async function withMeteringFailure(operation: () => Promise<Response>) {
+  let writes = 0;
+  const client = prisma.$extends({
+    query: {
+      alcalenUsageLedger: {
+        async create({ args, query }) {
+          await query(args);
+          writes++;
+          throw new Error("Injected failure after usage insert");
+        },
+      },
+    },
+  });
+  // Prisma extensions omit client-management methods. All SQL still runs on the real transaction.
+  registerGlobalAlcalenPrismaClient(client as unknown as typeof prisma);
+  try {
+    const res = await operation();
+    expect(writes).toBe(1);
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain("Injected failure");
+  } finally {
+    resetGlobalAlcalenPrismaClientForTests();
+  }
+}
+
+it("keeps signatures and receipts consistent if charging fails during a grant, revocation or deletion", async () => {
+  const { input, call, member, tenantId } = await setup();
+  const key = randomUUID();
+  const data = { ...input, subjectId: "me" };
+  const usage = () => prisma.alcalenUsageLedger.count({ where: { tenantId } });
+  const receipts = () => prisma.alcalenCreateReceipt.count({ where: { tenantId } });
+  await withMeteringFailure(() => call(primary, "POST", data, key));
+  expect(await receipts()).toBe(0);
+  expect(await usage()).toBe(0);
+  expect((await (await call(alias, "GET")).json()).data).toEqual([]);
+  const response = await call(alias, "POST", data, key);
+  expect(response.status).toBe(201);
+  const record = (await response.json()).data;
+  expect(JSON.parse(record.payloadJson).tupleString).toBe(
+    tenantId + ":team:" + tenantId + "#viewer@user:user-" + member.userId
+  );
+  const query = "?id=" + record.id;
+  const read = async () => (await (await call(primary, "GET", undefined, key, query)).json()).data;
+  await withMeteringFailure(() =>
+    call(primary, "PATCH", { id: record.id, expectedVersion: 1, status: "REVOKED" })
+  );
+  expect(await read()).toEqual(record);
+  await withMeteringFailure(() => call(alias, "DELETE", undefined, key, query + "&expectedVersion=1"));
+  expect(await read()).toEqual(record);
+  expect(await usage()).toBe(1);
+  expect(await receipts()).toBe(1);
 });
