@@ -242,7 +242,7 @@ describe("R18-F48 No-Show Card Hold & Auto-Fee Engine Prisma Route Handlers", ()
     expect(parsed1.paymentMethodTokenFingerprint).toHaveLength(16);
     expect(parsed1.holdAmountCents).toBe(7500);
     expect(parsed1.currency).toBe("USD");
-    expect(parsed1.holdAction).toBe("AUTO_CAPTURE_FEE");
+    expect(parsed1.holdAction).toBe("AWAITING_AUTHORIZATION");
     expect(parsed1.kpiCompliant).toBe(true);
     expect(parsed1.reAuthReminderRequired).toBe(false);
     expect(parsed1.r20LedgerRef).toBe("r20_ledger_0042");
@@ -266,7 +266,7 @@ describe("R18-F48 No-Show Card Hold & Auto-Fee Engine Prisma Route Handlers", ()
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "CAPTURED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "CANCELLED" }),
       })
     );
     expect(patchOk.status).toBe(200);
@@ -276,7 +276,7 @@ describe("R18-F48 No-Show Card Hold & Auto-Fee Engine Prisma Route Handlers", ()
       new Request(BASE_URL, {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "RELEASED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "REAUTH_PENDING" }),
       })
     );
     expect(patchConflict.status).toBe(409);

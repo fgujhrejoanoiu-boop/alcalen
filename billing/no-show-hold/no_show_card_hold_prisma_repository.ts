@@ -69,13 +69,11 @@ const noShowCardHoldCreateSchema = z
 const noShowCardHoldUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z
-    .enum(["AUTHORIZED", "CAPTURED", "RELEASED", "REAUTH_PENDING", "CANCELLED", "DEGRADED_FALLBACK"])
-    .optional(),
-  captureSuccessRatePct: z.number().min(0).max(100).optional(),
-  noShowRiskScore: z.number().min(0).max(1).optional(),
-  authExpiresAtIso: z.string().datetime().optional(),
-  r20LedgerRef: z.string().min(1).max(128).optional(),
+  status: z.enum(["REAUTH_PENDING", "CANCELLED", "DEGRADED_FALLBACK"]).optional(),
+  captureSuccessRatePct: z.never().optional(),
+  noShowRiskScore: z.never().optional(),
+  authExpiresAtIso: z.never().optional(),
+  r20LedgerRef: z.never().optional(),
 });
 
 type NoShowCardHoldCreateInput = z.infer<typeof noShowCardHoldCreateSchema>;
@@ -145,7 +143,32 @@ function evaluateNoShowCardHoldPolicy(
 }
 
 function createNoShowCardHoldPrismaRouteHandlers(deps: NoShowCardHoldPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "CANCELLED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "CANCELLED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            autoCaptureEnabled: false,
+            policyRecommendation: null,
+            holdAction: "CANCELLED",
+            reAuthReminderRequired: false,
+            reAuthChannel: null,
+            captureAttestation: null,
+            paymentMethodTokenFingerprint: null,
+            holdDigest: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F48",
     deps.prisma.alcalenNoShowCardHoldF48,
     deps.prisma.alcalenUsageLedger
@@ -201,8 +224,10 @@ function createNoShowCardHoldPrismaRouteHandlers(deps: NoShowCardHoldPrismaDeps)
         reAuthReminderRequired: policy.reAuthReminderRequired,
         reAuthChannel: policy.reAuthChannel,
         kpiCompliant: policy.kpiCompliant,
-        autoCaptureRecommended: policy.autoCaptureRecommended,
-        holdAction: policy.holdAction,
+        autoCaptureRecommended: false,
+        policyRecommendation: policy.holdAction,
+        holdAction: policy.authExpired ? "REAUTH_REQUIRED" : "AWAITING_AUTHORIZATION",
+        authorizationVerified: false,
         pciScope: policy.pciScope,
         holdDigest,
         captureAttestation,
