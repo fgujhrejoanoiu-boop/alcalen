@@ -172,9 +172,26 @@ describe("R18-F06 AI Natural-Language Rescheduler — Live Prisma & Route Suite"
     expect(result.bestRrfScore).toBeCloseTo(1 / 61 + 1 / 61, 6);
   });
 
+  it("refuses to issue a team proposal without the transactional availability service", async () => {
+    const { handlers, model, ledger } = createReschedulerHarness();
+    const response = await handlers.POST(
+      new Request(ROUTE_URL, {
+        method: "POST",
+        headers: {
+          ...makeAuthHeader("team-42", ["admin"]),
+          "content-type": "application/json",
+          "idempotency-key": "check-team",
+        },
+        body: JSON.stringify(VALID_BODY),
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(model.upsert).not.toHaveBeenCalled();
+    expect(ledger).toHaveLength(0);
+  });
   it("handles 201 create, 200 Idempotency-Key dedup, CloudEvents 1.0, and SHA-256 queryDigest", async () => {
     const { handlers, model, ledger } = createReschedulerHarness();
-    const authHeaders = makeAuthHeader("team-42", ["admin"]);
+    const authHeaders = makeAuthHeader("org-42", ["admin"]);
 
     const res1 = await handlers.POST(
       new Request(ROUTE_URL, {
@@ -191,6 +208,7 @@ describe("R18-F06 AI Natural-Language Rescheduler — Live Prisma & Route Suite"
     expect(json1.event.type).toBe("com.meridian.r18.ai_natural_language_rescheduler.v1");
     expect(json1.event.signature).toMatch(/^[a-f0-9]{64}$/);
     const payload = JSON.parse(json1.data.payloadJson);
+    expect(payload.availabilityBasis).toBe("UNVERIFIED");
     expect(payload.bestSlotIso).toBe("2027-02-10T20:00:00.000Z");
     expect(payload.queryDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(payload.degradedFallback).toBe(false);
@@ -213,7 +231,7 @@ describe("R18-F06 AI Natural-Language Rescheduler — Live Prisma & Route Suite"
 
   it("streams SSE progress, enforces 409 optimistic lock conflict, and preserves immutable ledger on DELETE", async () => {
     const { handlers, ledger } = createReschedulerHarness();
-    const authHeaders = makeAuthHeader("team-42", ["admin"]);
+    const authHeaders = makeAuthHeader("org-42", ["admin"]);
 
     const created = await handlers.POST(
       new Request(ROUTE_URL, {

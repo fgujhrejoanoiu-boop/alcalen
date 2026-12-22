@@ -1,3 +1,4 @@
+import type { PrismaTransaction } from "@calcom/prisma";
 import { createDbAlcalenAuthResolver } from "./alcalen-db-auth";
 import { loadAlcalenEnv, runtimeEnv } from "./alcalen-env";
 import { resolveDefaultAlcalenPrismaClient } from "./alcalen-prisma-bootstrap";
@@ -6,6 +7,7 @@ import { type ReserveCreate, unavailable } from "./alcalen-route-handler";
 
 interface AlcalenSingleFeatureSharedDeps<TPrisma> {
   prisma: TPrisma;
+  transaction?: PrismaTransaction;
   resolveAuth: ReturnType<typeof createDbAlcalenAuthResolver>;
   signingSecret: string;
   circuitBreaker: TenantCircuitBreaker;
@@ -62,7 +64,7 @@ function getSingleFeatureRouteHandlers<TPrisma>(
 
       return await prisma.$transaction(
         async (tx) => {
-          const handlers = factory({ ...deps, prisma: tx as TPrisma });
+          const handlers = factory({ ...deps, prisma: tx as TPrisma, transaction: tx });
           const reserve: ReserveCreate = async (tenantId, idempotencyKey, requestHash) => {
             const key = { tenantId, featureKey, idempotencyKey };
             await tx.alcalenCreateReceipt.createMany({

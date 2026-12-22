@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { PrismaTransaction } from "@calcom/prisma";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch2PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -7,9 +8,11 @@ import type {
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { availableCandidates } from "./team-availability";
 
 const RRF_K = 60;
 
@@ -46,6 +49,7 @@ type AiReschedulerCreateInput = z.infer<typeof aiReschedulerCreateSchema>;
 type AiReschedulerUpdateInput = z.infer<typeof aiReschedulerUpdateSchema>;
 
 interface AiReschedulerPrismaDeps {
+  transaction?: PrismaTransaction;
   prisma: Pick<AlcalenBatch2PrismaClient, "alcalenCoreF06State" | "alcalenUsageLedger">;
   resolveAuth: (req: {
     headers: Record<string, string | string[] | undefined>;
@@ -117,8 +121,52 @@ function rankCandidateSlotsByRrf(slots: AiReschedulerCreateInput["candidateSlots
   };
 }
 
+function proposal(input: AiReschedulerCreateInput, tenant: string, signingSecret: string, degraded: boolean) {
+  const ranking = rankCandidateSlotsByRrf(input.candidateSlots);
+  const sanitizedPrompt = redactPromptPii(input.naturalLanguagePrompt);
+  const queryDigest = createHmac("sha256", signingSecret)
+    .update(
+      `${tenant}:${input.bookingUid}:${input.timezone}:${sanitizedPrompt}:${ranking.bestSlotIso}`,
+      "utf8"
+    )
+    .digest("hex");
+
+  return {
+    bookingUid: input.bookingUid,
+    timezone: input.timezone,
+    approvalState: needsClarification(input.candidateSlots, input.timezone)
+      ? "CLARIFY_TIME"
+      : "NEEDS_APPROVAL",
+    candidateCount: input.candidateSlots.length,
+    bestSlotIso: ranking.bestSlotIso,
+    bestRrfScore: ranking.bestRrfScore,
+    rankedSlots: ranking.rankedSlots,
+    queryDigest,
+    degradedFallback: degraded,
+  };
+}
 function createAiReschedulerPrismaRouteHandlers(deps: AiReschedulerPrismaDeps) {
   class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (result.deduplicated && params.tenantId.startsWith("team-")) {
+        const previous = JSON.parse(result.record.payloadJson);
+        if (
+          !previous.availabilityProof ||
+          result.record.status === "REJECTED" ||
+          !params.prepare ||
+          previous.availabilityProof !== (await params.prepare()).availabilityProof
+        )
+          throw new AlcalenDomainInvariantError(
+            409,
+            "RESCHEDULE_STALE",
+            "Refresh this proposal before retrying"
+          );
+      }
+      return result;
+    }
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
@@ -159,29 +207,36 @@ function createAiReschedulerPrismaRouteHandlers(deps: AiReschedulerPrismaDeps) {
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.queryNodes && input.queryEdges ? { nodes: input.queryNodes, edges: input.queryEdges } : null,
-    computeDomainPayload: (input, actor, degraded) => {
-      const ranking = rankCandidateSlotsByRrf(input.candidateSlots);
-      const sanitizedPrompt = redactPromptPii(input.naturalLanguagePrompt);
-      const queryDigest = createHmac("sha256", deps.signingSecret)
+    computeDomainPayload: (input, actor, degraded) =>
+      proposal(input, actor.tenantId, deps.signingSecret, degraded),
+    prepareCreate: async (input, actor, payload) => {
+      if (!actor.tenantId.startsWith("team-")) return { ...payload, availabilityBasis: "UNVERIFIED" };
+      if (!deps.transaction) throw Error("Availability requires a transaction");
+      const { slots, sourceStart, durationMs, hostId } = await availableCandidates(
+        deps.transaction,
+        actor,
+        input
+      );
+      const data = proposal(
+        { ...input, candidateSlots: slots },
+        actor.tenantId,
+        deps.signingSecret,
+        payload.degradedFallback === true
+      );
+      const availabilityProof = createHmac("sha256", deps.signingSecret)
         .update(
-          `${actor.tenantId}:${input.bookingUid}:${input.timezone}:${sanitizedPrompt}:${ranking.bestSlotIso}`,
-          "utf8"
+          JSON.stringify([
+            actor.tenantId,
+            actor.actorId,
+            data.queryDigest,
+            hostId,
+            sourceStart,
+            durationMs,
+            data.rankedSlots,
+          ])
         )
         .digest("hex");
-
-      return {
-        bookingUid: input.bookingUid,
-        timezone: input.timezone,
-        approvalState: needsClarification(input.candidateSlots, input.timezone)
-          ? "CLARIFY_TIME"
-          : "NEEDS_APPROVAL",
-        candidateCount: input.candidateSlots.length,
-        bestSlotIso: ranking.bestSlotIso,
-        bestRrfScore: ranking.bestRrfScore,
-        rankedSlots: ranking.rankedSlots,
-        queryDigest,
-        degradedFallback: degraded,
-      };
+      return { ...data, sourceStart, durationMs, availabilityBasis: "TEAM_RECORDS", availabilityProof };
     },
   });
 }
