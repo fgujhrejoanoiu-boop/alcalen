@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
+import { signReview } from "../../api/mcp/review-proof";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch16PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
@@ -36,12 +37,19 @@ const autonomousNlExecutionCreateSchema = z.object({
   planEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
 });
 
-const autonomousNlExecutionUpdateSchema = z.object({
-  id: z.string().min(1),
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "AWAITING_HITL", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
-  hitlApproved: z.never().optional(),
-});
+const autonomousNlExecutionUpdateSchema = z
+  .object({
+    id: z.string().min(1),
+    expectedVersion: z.number().int().min(1),
+    status: z.enum(["ACTIVE", "AWAITING_HITL", "ROLLED_BACK", "DEGRADED_FALLBACK"]).optional(),
+    hitlApproved: z.never().optional(),
+    review: z
+      .object({ decision: z.enum(["APPROVE", "REJECT"]), naturalLanguageIntent: z.string().min(8).max(1200) })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine((input) => !input.review || !input.status, "Submit a review independently of a status change");
 
 type AutonomousNlExecutionCreateInput = z.infer<typeof autonomousNlExecutionCreateSchema>;
 type AutonomousNlExecutionUpdateInput = z.infer<typeof autonomousNlExecutionUpdateSchema>;
@@ -154,8 +162,62 @@ function buildAutonomousNlPayload(
   };
 }
 
-function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecutionPrismaDeps) {
+function evaluateReview(
+  tenantId: string,
+  id: string,
+  expectedVersion: number,
+  reviewerId: string | undefined,
+  stored: Record<string, unknown>,
+  review: NonNullable<AutonomousNlExecutionUpdateInput["review"]>,
+  secret: string
+) {
+  if (!reviewerId || typeof stored.requesterId !== "string" || stored.requesterId === reviewerId)
+    throw new AlcalenDomainInvariantError(
+      403,
+      "INDEPENDENT_REVIEW_REQUIRED",
+      "A separate administrator must review the plan"
+    );
+  const parsed = autonomousNlExecutionCreateSchema.safeParse({
+    ...stored,
+    naturalLanguageIntent: review.naturalLanguageIntent,
+    mutatesHumanMeetingsOrWeights: stored.hitlApprovalRequired,
+  });
+  if (
+    !parsed.success ||
+    stored.degradedFallback ||
+    stored.executionState !== "AWAITING_HITL" ||
+    !stored.hitlApprovalRequired
+  )
+    return null;
+  const checked = evaluateAutonomousNlExecution(tenantId, parsed.data, secret);
+  if (
+    checked.rollbackSnapshotDigest !== stored.rollbackSnapshotDigest ||
+    checked.auditSignature !== stored.auditSignature
+  )
+    return null;
+  const receipt = signReview(
+    {
+      kind: "plan",
+      tenantId,
+      id,
+      expectedVersion,
+      requesterId: stored.requesterId,
+      reviewerId,
+      operation: checked.rollbackSnapshotDigest,
+      decision: review.decision,
+    },
+    secret
+  );
+  const approved = review.decision === "APPROVE";
+  return {
+    ...receipt,
+    hitlApproved: approved,
+    executionState: approved ? "APPROVED_PENDING_DISPATCH" : "REJECTED",
+  };
+}
+function planHandlers(deps: AutonomousNlExecutionPrismaDeps, reviewing = false) {
   class LifecycleRepository extends PrismaAlcalenStateRepository {
+    reviewerId?: string;
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
@@ -165,6 +227,26 @@ function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecut
       if (row.version !== params.expectedVersion) return conflict;
       if (row.status === "ROLLED_BACK") return conflict;
       const stored = JSON.parse(row.payloadJson);
+      if (stored.executionState === "REJECTED") return conflict;
+      if (params.payload.review) {
+        if (row.status !== "AWAITING_HITL") return conflict;
+        const review = params.payload.review as NonNullable<AutonomousNlExecutionUpdateInput["review"]>;
+        const decision = evaluateReview(
+          params.tenantId,
+          row.id,
+          row.version,
+          this.reviewerId,
+          stored,
+          review,
+          deps.signingSecret
+        );
+        if (!decision) return conflict;
+        return super.updateWithOptimisticLock({
+          ...params,
+          status: decision.hitlApproved ? "APPROVED" : "REJECTED",
+          payload: decision,
+        });
+      }
       if (params.status === "ROLLED_BACK")
         return super.updateWithOptimisticLock({
           ...params,
@@ -174,8 +256,10 @@ function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecut
             executionState: "CANCELLED_BEFORE_EXECUTION",
             rollbackSnapshotDigest: null,
             auditSignature: null,
+            decisionProof: null,
           },
         });
+      if (stored.hitlApproved) return conflict;
       if (row.status === "AWAITING_HITL" && params.status === "ACTIVE") return conflict;
       if (params.status === "AWAITING_HITL" && !stored.hitlApprovalRequired) return conflict;
       return super.updateWithOptimisticLock(params);
@@ -192,7 +276,12 @@ function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecut
     eventType: "com.meridian.r18.autonomous_nl_ai_execution.v1",
     routePath: "/api/v2/alcalen/autonomous-nl-execution",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (req) => {
+      if (!reviewing) return deps.resolveAuth(req);
+      const auth = await deps.resolveAuth({ ...req, requiredRoles: ["admin"] });
+      if (auth.ok) repository.reviewerId = auth.actor.actorId;
+      return auth;
+    },
     signingSecret: deps.signingSecret,
     createSchema: autonomousNlExecutionCreateSchema,
     updateSchema: autonomousNlExecutionUpdateSchema,
@@ -200,11 +289,19 @@ function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecut
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.planNodes && input.planEdges ? { nodes: input.planNodes, edges: input.planEdges } : null,
-    computeDomainPayload: (input, actor, degraded) =>
-      buildAutonomousNlPayload(input, actor.tenantId, deps.signingSecret, degraded),
+    computeDomainPayload: (input, actor, degraded) => ({
+      ...buildAutonomousNlPayload(input, actor.tenantId, deps.signingSecret, degraded),
+      requesterId: actor.actorId,
+    }),
   });
 }
 
+function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecutionPrismaDeps) {
+  const base = planHandlers(deps);
+  const patch = (request: Request) =>
+    planHandlers({ ...deps, rateLimiter: base.limiter, circuitBreaker: base.circuit }, true).PATCH(request);
+  return { ...base, PATCH: patch };
+}
 export {
   ALLOWED_MCP_TOOLS,
   autonomousNlExecutionCreateSchema,
