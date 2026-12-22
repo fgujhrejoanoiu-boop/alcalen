@@ -319,7 +319,7 @@ describe("R18-F64 Pre-Meeting AI Dossier & R26 Brief", () => {
       new Request("https://alcalen.test/api/v2/alcalen/pre-meeting-ai-dossier-r26-brief", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 5, status: "DELIVERED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 5, status: "ACTIVE" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -331,7 +331,7 @@ describe("R18-F64 Pre-Meeting AI Dossier & R26 Brief", () => {
         body: JSON.stringify({
           id: createdBody.data.id,
           expectedVersion: 1,
-          status: "DELIVERED",
+          status: "ACTIVE",
           generationLatencyMs: 510,
         }),
       })

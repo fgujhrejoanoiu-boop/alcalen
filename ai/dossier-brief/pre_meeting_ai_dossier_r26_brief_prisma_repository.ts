@@ -44,7 +44,7 @@ const preMeetingAiDossierCreateSchema = z.object({
 const preMeetingAiDossierUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "DELIVERED", "STALE", "DEGRADED_FALLBACK"]).optional(),
+  status: z.enum(["ACTIVE", "STALE", "DEGRADED_FALLBACK"]).optional(),
   generationLatencyMs: z.number().min(0).optional(),
 });
 
@@ -137,7 +137,37 @@ function compilePreMeetingDossier(input: {
 }
 
 function createPreMeetingAiDossierPrismaRouteHandlers(deps: PreMeetingAiDossierPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "STALE") return conflict;
+      const measurement = params.payload.generationLatencyMs;
+      if (params.status === "STALE")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            hostUserId: null,
+            accountDomain: null,
+            enrichmentSources: [],
+            r26BriefSignature: null,
+            dossierDigest: null,
+            talkingPointCount: 0,
+          },
+        });
+      if (typeof measurement === "number")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: { ...params.payload, slaCompliant: measurement <= 2000 },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F64",
     deps.prisma.alcalenPreMeetingAiDossierF64,
     deps.prisma.alcalenUsageLedger
