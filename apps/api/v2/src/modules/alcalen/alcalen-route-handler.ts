@@ -21,7 +21,7 @@ import {
 
 class AlcalenDomainInvariantError extends Error {
   constructor(
-    readonly status: 400 | 403 | 409 | 422,
+    readonly status: 400 | 403 | 409 | 422 | 503,
     readonly code: string,
     message: string
   ) {
@@ -37,6 +37,7 @@ interface LivePrismaStateRepository {
     idempotencyKey: string;
     status: string;
     payload: Record<string, unknown>;
+    prepare?: () => Promise<Record<string, unknown>>;
   }): Promise<{ record: AlcalenStateRow; deduplicated: boolean }>;
   listActive(tenantId: string, status?: string): Promise<AlcalenStateRow[]>;
   findActiveById(tenantId: string, id: string): Promise<AlcalenStateRow | null>;
@@ -79,6 +80,7 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
     idempotencyKey: string;
     status: string;
     payload: Record<string, unknown>;
+    prepare?: () => Promise<Record<string, unknown>>;
   }): Promise<{ record: AlcalenStateRow; deduplicated: boolean }> {
     const existing = await this.model.findUnique({
       where: {
@@ -94,7 +96,8 @@ class PrismaAlcalenStateRepository implements LivePrismaStateRepository {
 
     if (existing)
       throw new AlcalenDomainInvariantError(409, "IDEMPOTENCY_CONFLICT", "Use a fresh key after deletion");
-    const payloadJson = JSON.stringify(params.payload);
+    // Resolve live resources only after reserving the receipt and ruling out a replay.
+    const payloadJson = JSON.stringify(params.prepare ? await params.prepare() : params.payload);
     const id = randomUUID();
     const nextVersion = 1;
     const auditChecksum = computeAuditChecksum({
@@ -252,6 +255,11 @@ interface AlcalenRouteRuntimeConfig<
   circuitBreaker?: TenantCircuitBreaker;
   rateLimiter?: TenantTokenBucketLimiter;
   extractDag?: (input: TCreate) => { nodes: string[]; edges: DagEdge[] } | null;
+  prepareCreate?: (
+    input: TCreate,
+    actor: AuthenticatedActor,
+    payload: Record<string, unknown>
+  ) => Promise<Record<string, unknown>>;
   computeDomainPayload?: (
     input: TCreate,
     actor: AuthenticatedActor,
@@ -571,7 +579,7 @@ async function handleAlcalenPost<
         status: error.status,
         code: error.code,
         message: error.message,
-        retryable: false,
+        retryable: error.status === 503,
         degradedFallbackUsed: degraded,
         correlationId,
       });
@@ -596,11 +604,13 @@ async function handleAlcalenPost<
     if (reserve && !(await reserve(auth.actor.tenantId, idempotencyKey, computeAuditChecksum(parsed.data)))) {
       return reject(409, "IDEMPOTENCY_CONFLICT", "Key already used for a different request", correlationId);
     }
+    const prepare = config.prepareCreate;
     const { record, deduplicated } = await config.repository.createOrDeduplicate({
       tenantId: auth.actor.tenantId,
       idempotencyKey,
       status: initialAlcalenStatus(config.featureId, degraded),
       payload: domainPayload,
+      prepare: prepare ? () => prepare(parsed.data, auth.actor, domainPayload) : undefined,
     });
 
     const latencyMs = Number((performance.now() - startMs).toFixed(3));
