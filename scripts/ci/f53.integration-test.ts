@@ -1,4 +1,6 @@
+import { prisma } from "@calcom/prisma";
 import { expect } from "vitest";
+import { computeAuditChecksum } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import * as alias from "../../apps/web/app/api/v2/alcalen/dynamic-calendar-overlay/route";
 import * as primary from "../../apps/web/app/api/v2/alcalen/dynamic-calendar-overlay-savvycal-ux/route";
 import { runDurabilityChecks } from "./feature-durability";
@@ -52,6 +54,34 @@ runDurabilityChecks(
         icsFeedDigest: null,
       });
       await patch(expired, { status: "ACTIVE" }, 409);
+    },
+
+    "atomically purges sensitive data on direct deletion, retaining only a verifiable tombstone": async ({
+      create,
+      tenantId,
+      send,
+    }) => {
+      const row = await create();
+      const remove = () =>
+        send(
+          ["dynamic-calendar-overlay", alias],
+          "DELETE",
+          undefined,
+          "?id=" + row.id + "&expectedVersion=" + row.version
+        );
+      const pair = await Promise.all([remove(), remove()]);
+      expect(pair.filter((r) => r.status === 200)).toHaveLength(1);
+      expect(pair.filter((r) => [409, 404].includes(r.status))).toHaveLength(1);
+      const where = { tenantId, id: row.id };
+      const result = await prisma.alcalenDynamicCalendarOverlayF53.findFirstOrThrow({ where });
+      expect(result.deletedAt).toBeInstanceOf(Date);
+      expect(result.status).toBe("DELETED");
+      expect(JSON.parse(result.payloadJson)).toEqual({ purged: true });
+      const { version, status, payloadJson, idempotencyKey } = result;
+      expect(result.auditChecksum).toBe(
+        computeAuditChecksum({ featureId: "R18-F53", tenantId, idempotencyKey, status, version, payloadJson })
+      );
+      expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(2);
     },
   }
 );

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch11PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -8,8 +8,9 @@ import type {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
+  type PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { ErasingStateRepository } from "../booking-holds/erase";
 
 const candidateSlotSchema = z
   .object({
@@ -158,51 +159,52 @@ function computeDynamicOverlaySlots(
   };
 }
 
-function createDynamicCalendarOverlayPrismaRouteHandlers(deps: DynamicCalendarOverlayPrismaDeps) {
-  class LifecycleRepository extends PrismaAlcalenStateRepository {
-    override async updateWithOptimisticLock(
-      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
-    ) {
-      const row = await this.findActiveById(params.tenantId, params.id);
-      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
-      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
-      if (row.version !== params.expectedVersion) return conflict;
-      if (row.status === "EXPIRED") return conflict;
-      if (params.status === "EXPIRED")
-        return super.updateWithOptimisticLock({
-          ...params,
-          payload: {
-            rankedCandidateSlots: [],
-            hostCalendarId: null,
-            icsFeedDigest: null,
-            overlaySessionDigest: null,
-            transientBusyBlockCount: 0,
-            anonIcsFallbackActive: false,
-            effectiveProvider: null,
-            recommendedState: "EXPIRED",
-          },
-        });
-      const prior = JSON.parse(row.payloadJson);
-      const friction = params.payload.oauthFrictionDetected ?? prior.oauthFrictionDetected;
-      const fallback = friction || prior.provider === "anon_ics";
-      if (params.status === "ANON_ICS_FALLBACK" && !fallback) return conflict;
-      const latency = params.payload.overlayLoadLatencyMs ?? prior.overlayLoadLatencyMs;
-      const resolved = fallback ? "ANON_ICS_FALLBACK" : "ACTIVE";
-      const changed = latency !== prior.overlayLoadLatencyMs || friction !== prior.oauthFrictionDetected;
+class LifecycleRepository extends ErasingStateRepository {
+  override async updateWithOptimisticLock(
+    params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+  ) {
+    const row = await this.findActiveById(params.tenantId, params.id);
+    if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+    const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+    if (row.version !== params.expectedVersion) return conflict;
+    if (row.status === "EXPIRED") return conflict;
+    if (params.status === "EXPIRED")
       return super.updateWithOptimisticLock({
         ...params,
-        status: (params.status ?? row.status) === "PAUSED" ? "PAUSED" : resolved,
         payload: {
-          ...params.payload,
-          effectiveProvider: fallback ? "anon_ics" : prior.provider,
-          anonIcsFallbackActive: fallback,
-          recommendedState: fallback ? "ANON_ICS_FALLBACK" : "ACTIVE",
-          slaWithin300msOverlay: latency < 300,
-          ...(changed ? { overlaySessionDigest: null } : {}),
+          rankedCandidateSlots: [],
+          hostCalendarId: null,
+          icsFeedDigest: null,
+          overlaySessionDigest: null,
+          transientBusyBlockCount: 0,
+          conflictCount: 0,
+          anonIcsFallbackActive: false,
+          effectiveProvider: null,
+          recommendedState: "EXPIRED",
         },
       });
-    }
+    const prior = JSON.parse(row.payloadJson);
+    const friction = params.payload.oauthFrictionDetected ?? prior.oauthFrictionDetected;
+    const fallback = friction || prior.provider === "anon_ics";
+    if (params.status === "ANON_ICS_FALLBACK" && !fallback) return conflict;
+    const latency = params.payload.overlayLoadLatencyMs ?? prior.overlayLoadLatencyMs;
+    const resolved = fallback ? "ANON_ICS_FALLBACK" : "ACTIVE";
+    const changed = latency !== prior.overlayLoadLatencyMs || friction !== prior.oauthFrictionDetected;
+    return super.updateWithOptimisticLock({
+      ...params,
+      status: (params.status ?? row.status) === "PAUSED" ? "PAUSED" : resolved,
+      payload: {
+        ...params.payload,
+        effectiveProvider: fallback ? "anon_ics" : prior.provider,
+        anonIcsFallbackActive: fallback,
+        recommendedState: fallback ? "ANON_ICS_FALLBACK" : "ACTIVE",
+        slaWithin300msOverlay: latency < 300,
+        ...(changed ? { overlaySessionDigest: null } : {}),
+      },
+    });
   }
+}
+function createDynamicCalendarOverlayPrismaRouteHandlers(deps: DynamicCalendarOverlayPrismaDeps) {
   const repository = new LifecycleRepository(
     "R18-F53",
     deps.prisma.alcalenDynamicCalendarOverlayF53,
@@ -227,7 +229,7 @@ function createDynamicCalendarOverlayPrismaRouteHandlers(deps: DynamicCalendarOv
       input.overlayNodes && input.overlayEdges
         ? { nodes: input.overlayNodes, edges: input.overlayEdges }
         : null,
-    computeDomainPayload: (input) => {
+    computeDomainPayload: (input, actor) => {
       const overlayResult = computeDynamicOverlaySlots(
         input.hostCandidateSlots,
         input.transientInviteeBusySlots,
@@ -253,7 +255,9 @@ function createDynamicCalendarOverlayPrismaRouteHandlers(deps: DynamicCalendarOv
         JSON.stringify(sanitizedBusyWindows),
       ].join("|");
 
-      const overlaySessionDigest = createHash("sha256").update(digestInput).digest("hex");
+      const overlaySessionDigest = createHmac("sha256", deps.signingSecret)
+        .update(JSON.stringify(["overlay-v2", actor.tenantId, digestInput]))
+        .digest("hex");
 
       return {
         provider: input.provider,
