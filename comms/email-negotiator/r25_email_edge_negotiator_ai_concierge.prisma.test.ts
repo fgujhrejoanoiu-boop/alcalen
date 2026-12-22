@@ -243,11 +243,11 @@ describe("R18-F51 R25 Email Edge Negotiator (AI Concierge)", () => {
     const payload = JSON.parse(createdBody.data.payloadJson) as {
       replyAction: string;
       slaWithin15sEmail: boolean;
-      replyAttestation: string;
+      replyAttestation: string | null;
     };
-    expect(payload.replyAction).toBe("SEND_AI_REPLY");
+    expect(payload.replyAction).toBe("QUARANTINE_UNVERIFIED_SENDER");
     expect(payload.slaWithin15sEmail).toBe(true);
-    expect(payload.replyAttestation.length).toBe(64);
+    expect(payload.replyAttestation).toBeNull();
 
     const dedup = await handlers.POST(
       new Request("https://alcalen.test/api/v2/alcalen/email-edge-negotiator", {
@@ -273,7 +273,7 @@ describe("R18-F51 R25 Email Edge Negotiator (AI Concierge)", () => {
       new Request("https://alcalen.test/api/v2/alcalen/email-edge-negotiator", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 9, status: "BOOKED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 9, status: "QUARANTINED" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -282,7 +282,7 @@ describe("R18-F51 R25 Email Edge Negotiator (AI Concierge)", () => {
       new Request("https://alcalen.test/api/v2/alcalen/email-edge-negotiator", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "BOOKED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 1, status: "QUARANTINED" }),
       })
     );
     expect(patched.status).toBe(200);

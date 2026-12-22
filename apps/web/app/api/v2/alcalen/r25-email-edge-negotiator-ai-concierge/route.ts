@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
 import { createEmailEdgeNegotiatorPrismaRouteHandlers } from "../../../../../../../comms/email-negotiator/email_edge_negotiator_prisma_repository";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f51", createEmailEdgeNegotiatorPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f51", (deps) =>
+    createEmailEdgeNegotiatorPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {

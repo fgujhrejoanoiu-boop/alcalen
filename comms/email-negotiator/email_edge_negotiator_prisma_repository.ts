@@ -1,12 +1,15 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch11PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
+import { verifyHmacSignature } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -40,6 +43,10 @@ const emailEdgeNegotiatorCreateSchema = z.object({
   r26ContactId: z.string().trim().min(1).max(64).optional(),
   r38ModelProfile: z.string().min(1).max(64).default("r38-negotiator-v2"),
   idempotencyKey: z.string().min(4).optional(),
+  ingress: z
+    .object({ issuedAt: z.number().int().positive().safe(), signature: z.string().regex(/^[a-f0-9]{64}$/) })
+    .strict()
+    .optional(),
   negotiationNodes: z.array(z.string()).optional(),
   negotiationEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
 });
@@ -47,9 +54,9 @@ const emailEdgeNegotiatorCreateSchema = z.object({
 const emailEdgeNegotiatorUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "CLARIFY_SENT", "BOOKED", "QUARANTINED", "DEGRADED_FALLBACK"]).optional(),
-  timezoneAmbiguous: z.boolean().optional(),
-  responseLatencyMs: z.number().int().min(1).max(120_000).optional(),
+  status: z.enum(["ACTIVE", "QUARANTINED", "DEGRADED_FALLBACK"]).optional(),
+  timezoneAmbiguous: z.never().optional(),
+  responseLatencyMs: z.never().optional(),
 });
 
 type EmailEdgeNegotiatorCreateInput = z.infer<typeof emailEdgeNegotiatorCreateSchema>;
@@ -118,8 +125,81 @@ function evaluateEmailEdgeNegotiation(input: {
   };
 }
 
+function ingressPayload(tenantId: string, input: EmailEdgeNegotiatorCreateInput, issuedAt: number) {
+  return JSON.stringify([
+    "r25.negotiation.v1",
+    tenantId,
+    issuedAt,
+    input.idempotencyKey,
+    input.threadId,
+    input.senderEmail,
+    input.locale,
+    input.dkimVerified,
+    input.spfVerified,
+    input.detectedTimezone ?? null,
+    input.timezoneAmbiguous,
+    input.proposedSlots,
+    input.responseLatencyMs,
+    input.r26ContactId ?? null,
+    input.r38ModelProfile,
+    input.negotiationNodes ?? [],
+    input.negotiationEdges?.map((edge) => [edge.from, edge.to]) ?? [],
+  ]);
+}
+function verifiedIngress(tenantId: string, input: EmailEdgeNegotiatorCreateInput, applicationKey: string) {
+  if (!input.ingress) return false;
+  const { issuedAt, signature } = input.ingress;
+  const denied = () =>
+    new AlcalenDomainInvariantError(403, "INVALID_INGRESS", "Mail authentication result is unavailable");
+  if (!input.idempotencyKey || Math.abs(Math.floor(Date.now() / 1000) - issuedAt) > 300) throw denied();
+  let value: unknown;
+  try {
+    value = JSON.parse(runtimeEnv.ALCALEN_R25_INGRESS_KEYS ?? "[]");
+  } catch {
+    throw denied();
+  }
+  const parsed = z
+    .array(z.object({ tenantId: z.string().min(1), secret: z.string().regex(/^[a-f0-9]{64}$/) }).strict())
+    .safeParse(value);
+  if (!parsed.success) throw denied();
+  const keys = parsed.data.filter((entry) => entry.tenantId === tenantId);
+  if (
+    keys.length !== 1 ||
+    keys[0].secret === applicationKey ||
+    keys[0].secret === runtimeEnv.CALENDSO_ENCRYPTION_KEY ||
+    parsed.data.some((key) => key.tenantId !== tenantId && key.secret === keys[0].secret)
+  )
+    throw denied();
+  if (!verifyHmacSignature(ingressPayload(tenantId, input, issuedAt), signature, keys[0].secret))
+    throw denied();
+  return true;
+}
 function createEmailEdgeNegotiatorPrismaRouteHandlers(deps: EmailEdgeNegotiatorPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "QUARANTINED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "QUARANTINED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            senderAuthenticated: false,
+            selectedSlot: null,
+            replyAction: "QUARANTINE_UNVERIFIED_SENDER",
+            clarifyUrl: null,
+            clarifyLinkRequired: false,
+            replyAttestation: null,
+            threadDigest: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F51",
     deps.prisma.alcalenEmailEdgeNegotiatorF51,
     deps.prisma.alcalenUsageLedger
@@ -140,17 +220,25 @@ function createEmailEdgeNegotiatorPrismaRouteHandlers(deps: EmailEdgeNegotiatorP
       input.negotiationNodes && input.negotiationEdges
         ? { nodes: input.negotiationNodes, edges: input.negotiationEdges }
         : null,
-    computeDomainPayload: (input, actor) => {
+    computeDomainPayload: (input, actor, degraded) => {
+      const trusted = verifiedIngress(actor.tenantId, input, deps.signingSecret) && !degraded;
       const decision = evaluateEmailEdgeNegotiation({
         threadId: input.threadId,
-        dkimVerified: input.dkimVerified,
-        spfVerified: input.spfVerified,
+        dkimVerified: trusted && input.dkimVerified,
+        spfVerified: trusted && input.spfVerified,
         detectedTimezone: input.detectedTimezone,
         timezoneAmbiguous: input.timezoneAmbiguous,
         proposedSlots: input.proposedSlots,
         responseLatencyMs: input.responseLatencyMs,
       });
-      const canonical = `${actor.tenantId}|${input.threadId}|${input.senderEmail}|${decision.replyAction}`;
+      const canonical = JSON.stringify([
+        actor.tenantId,
+        input.threadId,
+        input.senderEmail,
+        decision.replyAction,
+        decision.selectedSlot,
+        decision.clarifyUrl,
+      ]);
       const threadDigest = createHash("sha256").update(canonical).digest("hex");
       const replyAttestation = createHmac("sha256", deps.signingSecret).update(canonical).digest("hex");
 
@@ -158,8 +246,8 @@ function createEmailEdgeNegotiatorPrismaRouteHandlers(deps: EmailEdgeNegotiatorP
         threadId: input.threadId,
         senderEmail: input.senderEmail,
         locale: input.locale,
-        dkimVerified: input.dkimVerified,
-        spfVerified: input.spfVerified,
+        dkimVerified: trusted && input.dkimVerified,
+        spfVerified: trusted && input.spfVerified,
         detectedTimezone: input.detectedTimezone ?? null,
         timezoneAmbiguous: input.timezoneAmbiguous,
         proposedSlots: input.proposedSlots,
@@ -173,7 +261,7 @@ function createEmailEdgeNegotiatorPrismaRouteHandlers(deps: EmailEdgeNegotiatorP
         slaWithin15sEmail: decision.slaWithin15sEmail,
         replyAction: decision.replyAction,
         threadDigest,
-        replyAttestation,
+        replyAttestation: decision.senderAuthenticated ? replyAttestation : null,
       };
     },
   });
@@ -184,6 +272,7 @@ export {
   emailEdgeNegotiatorCreateSchema,
   emailEdgeNegotiatorUpdateSchema,
   evaluateEmailEdgeNegotiation,
+  ingressPayload,
 };
 export type {
   EmailEdgeNegotiatorCreateInput,
