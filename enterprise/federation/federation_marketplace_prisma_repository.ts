@@ -80,13 +80,15 @@ const partnerGrant = z
     tenantId: z.string().min(1),
     partnerOrgId: z.string().min(1),
     capabilities: z.array(z.string().regex(/^[a-z0-9_:-]+(?:\.[a-z0-9_:-]+)*$/)),
+    actorIds: z.array(z.string().min(1).max(160)).min(1).optional(),
     expiresAt: z.string().datetime(),
   })
   .strict();
 function partnerCapabilities(
   tenantId: string,
   partnerOrgId: string,
-  raw = runtimeEnv.ALCALEN_PARTNER_GRANTS
+  raw = runtimeEnv.ALCALEN_PARTNER_GRANTS,
+  actorId?: string
 ): string[] {
   if (!raw || tenantId === partnerOrgId) return [];
   try {
@@ -95,6 +97,8 @@ function partnerCapabilities(
       .parse(JSON.parse(raw))
       .filter((v) => v.tenantId === tenantId && v.partnerOrgId === partnerOrgId);
     if (matches.length !== 1 || Date.parse(matches[0].expiresAt) <= Date.now()) return [];
+    const actors = matches[0].actorIds;
+    if (actors && (!actorId || !actors.includes(actorId))) return [];
     return normalizeCapabilities(matches[0].capabilities);
   } catch {
     return [];
@@ -104,11 +108,12 @@ function buildFederationMarketplacePayload(
   input: FederationMarketplaceCreateInput,
   tenantId: string,
   signingSecret: string,
-  degraded: boolean
+  degraded: boolean,
+  actorId?: string
 ): Record<string, unknown> {
   const offeredCapabilities = normalizeCapabilities(input.offeredCapabilities);
   const requestedCapabilities = normalizeCapabilities(input.requestedCapabilities);
-  const authorized = degraded ? [] : partnerCapabilities(tenantId, input.partnerOrgId);
+  const authorized = degraded ? [] : partnerCapabilities(tenantId, input.partnerOrgId, undefined, actorId);
   const negotiatedCapabilities = intersectCapabilities(
     authorized,
     intersectCapabilities(offeredCapabilities, requestedCapabilities)
@@ -141,10 +146,11 @@ function buildFederationMarketplacePayload(
   };
 }
 
-function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketplacePrismaDeps) {
+function federationRequest(deps: FederationMarketplacePrismaDeps) {
+  let actorId: string | undefined;
   function permitted(tenantId: string, payloadJson: string) {
     const value = JSON.parse(payloadJson);
-    const grants = partnerCapabilities(tenantId, value.partnerOrgId);
+    const grants = partnerCapabilities(tenantId, value.partnerOrgId, undefined, actorId);
     return (
       Array.isArray(value.negotiatedCapabilities) &&
       value.negotiatedCapabilities.every((item: unknown) => typeof item === "string" && grants.includes(item))
@@ -186,7 +192,8 @@ function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketpl
         input,
         params.tenantId,
         deps.signingSecret,
-        prior.degradedFallback === true
+        prior.degradedFallback === true,
+        actorId
       );
       const grants = payload.negotiatedCapabilities;
       if (!Array.isArray(grants) || grants.some((value) => !prior.negotiatedCapabilities.includes(value)))
@@ -209,7 +216,11 @@ function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketpl
     eventType: FEDERATION_MARKETPLACE_EVENT_TYPE,
     routePath: FEDERATION_MARKETPLACE_ROUTE_PATH,
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (request) => {
+      const auth = await deps.resolveAuth(request);
+      if (auth.ok) actorId = auth.actor.actorId;
+      return auth;
+    },
     signingSecret: deps.signingSecret,
     createSchema: federationMarketplaceCreateSchema,
     updateSchema: federationMarketplaceUpdateSchema,
@@ -218,10 +229,23 @@ function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketpl
     extractDag: (input) =>
       input.fedNodes && input.fedEdges ? { nodes: input.fedNodes, edges: input.fedEdges } : null,
     computeDomainPayload: (input, actor, degraded) =>
-      buildFederationMarketplacePayload(input, actor.tenantId, deps.signingSecret, degraded),
+      buildFederationMarketplacePayload(input, actor.tenantId, deps.signingSecret, degraded, actor.actorId),
   });
 }
 
+function createFederationMarketplacePrismaRouteHandlers(deps: FederationMarketplacePrismaDeps) {
+  const { limiter, circuit } = federationRequest(deps);
+  // Identity and live grants must not carry over to another request on the shared router.
+  const context = () => federationRequest({ ...deps, rateLimiter: limiter, circuitBreaker: circuit });
+  return {
+    limiter,
+    circuit,
+    GET: (request: Request) => context().GET(request),
+    POST: (...args: Parameters<ReturnType<typeof federationRequest>["POST"]>) => context().POST(...args),
+    PATCH: (request: Request) => context().PATCH(request),
+    DELETE: (request: Request) => context().DELETE(request),
+  };
+}
 export {
   partnerCapabilities,
   buildFederationMarketplacePayload,
