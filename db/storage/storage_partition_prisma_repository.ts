@@ -1,12 +1,14 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch4PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -15,7 +17,42 @@ const SLA_READ_P95_BUDGET_MS = 90;
 const MIN_RETENTION_DAYS = 7;
 const MAX_RETENTION_DAYS = 3650;
 
+const region = z.string().regex(/^[a-z][a-z0-9-]{1,39}$/);
+const keyId = z.string().regex(/^[A-Za-z0-9_:/.-]{1,256}$/);
+const snapshotSchema = z
+  .object({
+    objectKey: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]{1,12}$/)
+      .max(512),
+    region,
+    keyId,
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    sizeBytes: z.number().int().positive().safe(),
+    snapshotAt: z.string().datetime(),
+    walThrough: z.string().datetime(),
+    signature: z.string().regex(/^[0-9a-f]{128}$/),
+  })
+  .strict();
+const policies = z.array(
+  z
+    .object({
+      tenantId: z.string().min(1),
+      region,
+      keyId,
+      bucket: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/),
+      minRetentionDays: z.number().int().min(MIN_RETENTION_DAYS),
+      maxRetentionDays: z.number().int().max(MAX_RETENTION_DAYS),
+      publicKey: z.string().startsWith("-----BEGIN PUBLIC KEY-----"),
+    })
+    .strict()
+    .refine((p) => p.minRetentionDays <= p.maxRetentionDays)
+);
+
 const storagePartitionCreateSchema = z.object({
+  snapshotEvidence: snapshotSchema.optional(),
+  restored: z.never().optional(),
+  encrypted: z.never().optional(),
   tableName: z
     .string()
     .min(2)
@@ -97,6 +134,90 @@ function evaluateRetentionPolicy(retentionDays: number): {
   };
 }
 
+function snapshotStatement(tenantId: string, partitionKey: string, input: StoragePartitionCreateInput) {
+  const snap = input.snapshotEvidence;
+  if (!snap) throw Error("Snapshot evidence is required");
+  return Buffer.from(
+    JSON.stringify([
+      "alcalen.snapshot.v1",
+      tenantId,
+      partitionKey,
+      input.shardCount,
+      input.backupBucket,
+      input.retentionDays,
+      input.pitrTargetIso,
+      snap.objectKey,
+      snap.region,
+      snap.keyId,
+      snap.sha256,
+      snap.sizeBytes,
+      snap.snapshotAt,
+      snap.walThrough,
+    ])
+  );
+}
+function validateSnapshot(input: StoragePartitionCreateInput, tenantId: string, partitionKey: string) {
+  const snap = input.snapshotEvidence;
+  const configured = runtimeEnv.ALCALEN_STORAGE_POLICIES;
+  if (!configured && !snap) return { recoveryState: "CATALOG_ONLY" };
+  let entries: z.infer<typeof policies>;
+  try {
+    entries = policies.parse(JSON.parse(configured ?? "")).filter((p) => p.tenantId === tenantId);
+  } catch {
+    throw new AlcalenDomainInvariantError(503, "STORAGE_POLICY_INVALID", "Storage policy unavailable");
+  }
+  const policy = entries[0];
+  if (
+    entries.length !== 1 ||
+    !policy ||
+    input.backupBucket !== policy.bucket ||
+    input.retentionDays < policy.minRetentionDays ||
+    input.retentionDays > policy.maxRetentionDays
+  )
+    throw new AlcalenDomainInvariantError(
+      403,
+      "STORAGE_OUTSIDE_POLICY",
+      "Check tenant bucket and retention policy"
+    );
+  if (!snap)
+    return { recoveryState: "REQUIRES_SNAPSHOT", requiredRegion: policy.region, requiredKeyId: policy.keyId };
+  if (
+    snap.region !== policy.region ||
+    snap.keyId !== policy.keyId ||
+    !snap.objectKey.startsWith(tenantId + "/")
+  )
+    throw new AlcalenDomainInvariantError(
+      403,
+      "SNAPSHOT_OUTSIDE_POLICY",
+      "Check snapshot location and encryption policy"
+    );
+  const start = Date.parse(snap.snapshotAt),
+    end = Date.parse(snap.walThrough),
+    now = Date.now();
+  const target = Date.parse(input.pitrTargetIso ?? "");
+  if (!(start >= now - input.retentionDays * 86400000 && start <= target && target <= end && end <= now))
+    throw new AlcalenDomainInvariantError(
+      422,
+      "NO_RECOVERY_WINDOW",
+      "Requested recovery time falls outside the retained snapshot and log interval"
+    );
+  let verified = false;
+  try {
+    const key = createPublicKey(policy.publicKey);
+    if (key.asymmetricKeyType !== "ed25519") throw Error("Wrong key type");
+    verified = verify(
+      null,
+      snapshotStatement(tenantId, partitionKey, input),
+      key,
+      Buffer.from(snap.signature, "hex")
+    );
+  } catch {
+    throw new AlcalenDomainInvariantError(503, "STORAGE_KEY_INVALID", "Storage verification unavailable");
+  }
+  if (!verified)
+    throw new AlcalenDomainInvariantError(403, "INVALID_SNAPSHOT_PROOF", "Snapshot evidence is untrusted");
+  return { recoveryState: "ATTESTED", snapshotEvidence: snap };
+}
 function createStoragePartitionPrismaRouteHandlers(deps: StoragePartitionPrismaDeps) {
   class LifecycleRepository extends PrismaAlcalenStateRepository {
     override async updateWithOptimisticLock(
@@ -153,6 +274,7 @@ function createStoragePartitionPrismaRouteHandlers(deps: StoragePartitionPrismaD
       const slaReadP95Compliant = input.p95ReadLatencyMs < SLA_READ_P95_BUDGET_MS;
 
       return {
+        ...validateSnapshot(input, actor.tenantId, partitionKey),
         contractVersion: "internal.core.v1",
         tableName: input.tableName,
         shardCount: input.shardCount,
@@ -173,6 +295,7 @@ function createStoragePartitionPrismaRouteHandlers(deps: StoragePartitionPrismaD
 }
 
 export {
+  snapshotStatement,
   buildTimeRangePartitionKey,
   computePitrBackupChecksum,
   computeTenantShardBucket,
