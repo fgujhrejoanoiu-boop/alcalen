@@ -1,4 +1,5 @@
 import { createCipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { Resolver } from "node:dns/promises";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch14PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
@@ -17,7 +18,7 @@ const customDomainMailerCreateSchema = z
     bookingDomain: z
       .string()
       .toLowerCase()
-      .max(253)
+      .max(243)
       .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
     senderEmail: z.string().email(),
     dkimSelector: z
@@ -41,7 +42,8 @@ const customDomainMailerUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
   status: z.enum(["ACTIVE", "PENDING_DNS", "SUSPENDED", "DEGRADED_FALLBACK"]).optional(),
-  dkimVerified: z.boolean().optional(),
+  dkimVerified: z.never().optional(),
+  verifyOwnership: z.literal(true).optional(),
 });
 
 type CustomDomainMailerCreateInput = z.infer<typeof customDomainMailerCreateSchema>;
@@ -122,6 +124,31 @@ function evaluateCustomDomainMailerHealth(
   };
 }
 
+function challengeHosts(bookingDomain: string, senderEmail: string) {
+  const host = senderEmail.slice(senderEmail.lastIndexOf("@") + 1).toLowerCase();
+  return Array.from(new Set([bookingDomain.toLowerCase(), host])).map((name) => "_alcalen." + name);
+}
+async function checkOwnership(names: string[], value: string) {
+  const resolver = new Resolver({ timeout: 1000, tries: 1 });
+  const matches = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const records = await resolver.resolveTxt(name + ".");
+        return records.some((record) => record.join("") === value);
+      } catch (error) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          (error.code === "ENODATA" || error.code === "ENOTFOUND")
+        )
+          return false;
+        throw error;
+      }
+    })
+  );
+  return matches.every(Boolean);
+}
 function buildCustomDomainMailerPayload(
   input: CustomDomainMailerCreateInput,
   tenantId: string,
@@ -135,21 +162,82 @@ function buildCustomDomainMailerPayload(
     bookingDomain: input.bookingDomain.toLowerCase(),
     senderEmail: input.senderEmail.toLowerCase(),
     dkimSelector: input.dkimSelector,
-    spfVerified: input.spfVerified,
-    dkimVerified: input.dkimVerified,
+    spfVerified: false,
+    dkimVerified: false,
     dmarcPolicy: input.dmarcPolicy,
-    tlsCertificateStatus: input.tlsCertificateStatus,
-    deliverabilityReady: evaluation.deliverabilityReady,
+    tlsCertificateStatus: "PROVISIONING",
+    deliverabilityReady: false,
+    ownershipNames: challengeHosts(input.bookingDomain, input.senderEmail),
+    ownershipChallenge: "alcalen-verification=" + randomBytes(32).toString("hex"),
+    ownershipCheckedAt: null,
+    ownershipExpiresAt: null,
     smtpSecretHash: evaluation.smtpSecretHash,
     smtpApiKeyEncryptedEnvelope: evaluation.smtpApiKeyEncryptedEnvelope,
     domainConfigDigest: evaluation.domainConfigDigest,
-    dnsAttestationSignature: evaluation.dnsAttestationSignature,
+    dnsAttestationSignature: null,
     degradedFallback: degraded,
   };
 }
 
 function createCustomDomainMailerPrismaRouteHandlers(deps: CustomDomainMailerPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DomainRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion || row.status === "SUSPENDED") return conflict;
+      const pending = {
+        deliverabilityReady: false,
+        dnsAttestationSignature: null,
+        ownershipCheckedAt: null,
+        ownershipExpiresAt: null,
+        spfVerified: false,
+        dkimVerified: false,
+        tlsCertificateStatus: "PROVISIONING",
+      };
+      if (params.status === "SUSPENDED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            ...pending,
+            ownershipChallenge: null,
+            smtpApiKeyEncryptedEnvelope: null,
+            smtpSecretHash: null,
+          },
+        });
+      const previous = JSON.parse(row.payloadJson);
+      if (params.payload.verifyOwnership !== true) {
+        if (params.status === "ACTIVE" && row.status !== "ACTIVE") return conflict;
+        return super.updateWithOptimisticLock({ ...params, payload: pending });
+      }
+      if (!previous.ownershipChallenge || params.status === "DEGRADED_FALLBACK") return conflict;
+      const names = challengeHosts(previous.bookingDomain, previous.senderEmail);
+      const verified = await checkOwnership(names, previous.ownershipChallenge);
+      const checked = Date.now();
+      const ownershipCheckedAt = new Date(checked).toISOString();
+      const ownershipExpiresAt = verified ? new Date(checked + 900000).toISOString() : null;
+      const statement = JSON.stringify([
+        "domain-control.v1",
+        params.tenantId,
+        row.id,
+        names,
+        previous.ownershipChallenge,
+        ownershipCheckedAt,
+        ownershipExpiresAt,
+      ]);
+      const dnsAttestationSignature = verified
+        ? createHmac("sha256", deps.signingSecret).update(statement).digest("hex")
+        : null;
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: "PENDING_DNS",
+        payload: { ...pending, ownershipCheckedAt, ownershipExpiresAt, dnsAttestationSignature },
+      });
+    }
+  }
+  const repository = new DomainRepository(
     "R18-F70",
     deps.prisma.alcalenCustomDomainMailerF70,
     deps.prisma.alcalenUsageLedger

@@ -166,10 +166,10 @@ describe("R18-F70 Custom Domain & White-Label Mailer Prisma Route", () => {
     expect(created.data.payloadJson).not.toContain(rawSecret);
 
     const payload = JSON.parse(created.data.payloadJson) as Record<string, unknown>;
-    expect(payload.deliverabilityReady).toBe(true);
+    expect(payload.deliverabilityReady).toBe(false);
     expect(payload.smtpSecretHash).toBe(expectedSecretHash);
     expect(typeof payload.domainConfigDigest).toBe("string");
-    expect(typeof payload.dnsAttestationSignature).toBe("string");
+    expect(payload.dnsAttestationSignature).toBeNull();
     expect(ledger).toHaveLength(1);
 
     const replayRes = await handlers.POST(
