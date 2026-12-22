@@ -45,8 +45,8 @@ const collectivePollConsensusCreateSchema = z
 const collectivePollConsensusUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "QUORUM_REACHED", "BOOKED", "CLOSED", "DEGRADED_FALLBACK"]).optional(),
-  autoBookOnQuorum: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "CLOSED", "DEGRADED_FALLBACK"]).optional(),
+  autoBookOnQuorum: z.never().optional(),
 });
 
 type CollectivePollConsensusCreateInput = z.infer<typeof collectivePollConsensusCreateSchema>;
@@ -140,7 +140,30 @@ function buildCollectivePollPayload(
 }
 
 function createCollectivePollConsensusPrismaRouteHandlers(deps: CollectivePollConsensusPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "CLOSED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "CLOSED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            winningSlotIso: null,
+            winningScore: 0,
+            quorumSatisfied: false,
+            autoBookOnQuorum: false,
+            consensusSignature: null,
+            pollBallotDigest: null,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F66",
     deps.prisma.alcalenCollectivePollConsensusF66,
     deps.prisma.alcalenUsageLedger

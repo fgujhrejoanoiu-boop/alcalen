@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as alias from "../../apps/web/app/api/v2/alcalen/collective-poll/route";
 import * as primary from "../../apps/web/app/api/v2/alcalen/collective-poll-external-consensus/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F66",
   ["collective-poll-external-consensus", primary],
   ["collective-poll", alias],
@@ -24,5 +25,22 @@ verifyFeatureRoutes(
       [{ deadlineIso: "2027-05-01T00:00:00Z" }, 400],
       [{ candidateSlots: [{ slotIso: "2027-04-02T12:00:00Z", yesVotes: 7 }] }, 400],
     ],
+  },
+  {
+    "prevents reactivation after CLOSED": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { status: "BOOKED" }, 400);
+      await patch(row, { status: "QUORUM_REACHED" }, 400);
+      await patch(row, { autoBookOnQuorum: true }, 400);
+      const closed = await patch(row, { status: "CLOSED" });
+      expect(closed.status).toBe("CLOSED");
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        winningSlotIso: null,
+        quorumSatisfied: false,
+        autoBookOnQuorum: false,
+        consensusSignature: null,
+      });
+      await patch(closed, { status: "ACTIVE" }, 409);
+    },
   }
 );

@@ -183,7 +183,7 @@ describe("R18-F66 Collective Poll & External Consensus Prisma Route", () => {
       new Request("https://alcalen.test/api/v2/alcalen/collective-poll", {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "BOOKED" }),
+        body: JSON.stringify({ id: created.data.id, expectedVersion: 1, status: "CLOSED" }),
       })
     );
     expect(patchRes.status).toBe(200);
