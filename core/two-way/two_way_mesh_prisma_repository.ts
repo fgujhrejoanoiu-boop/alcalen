@@ -8,8 +8,9 @@ import type {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
   createAlcalenFeatureRouteHandlers,
-  PrismaAlcalenStateRepository,
+  type PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { ErasingStateRepository } from "../booking-holds/erase";
 
 const twoWayMeshCreateSchema = z.object({
   calendarProvider: z.enum(["GOOGLE", "OUTLOOK", "CALDAV"]),
@@ -66,14 +67,18 @@ function resolveSyncConflict(
 }
 
 function createTwoWayMeshPrismaRouteHandlers(deps: TwoWayMeshPrismaDeps) {
-  class CursorRepository extends PrismaAlcalenStateRepository {
+  class CursorRepository extends ErasingStateRepository {
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
       if (params.payload.syncCursor === undefined) return super.updateWithOptimisticLock(params);
       const row = await this.findActiveById(params.tenantId, params.id);
       if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
-      if (row.version !== params.expectedVersion)
+      if (
+        row.version !== params.expectedVersion ||
+        row.status !== "ACTIVE" ||
+        (params.status !== undefined && params.status !== "ACTIVE")
+      )
         return { updated: false, reason: "VERSION_CONFLICT" } as const;
       const prior = JSON.parse(row.payloadJson);
       const etagDigest = createHmac("sha256", deps.signingSecret)

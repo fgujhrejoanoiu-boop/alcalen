@@ -1,9 +1,7 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
-
 import type { CalendarSubscriptionEventItem } from "@calcom/features/calendar-subscription/lib/CalendarSubscriptionPort.interface";
-import type { ICalendarCacheEventRepository } from "@calcom/features/calendar-subscription/lib/cache/CalendarCacheEventRepository.interface";
 import type { SelectedCalendar } from "@calcom/prisma/client";
-
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import type { ICalendarCacheEventRepository } from "../CalendarCacheEventRepository.interface";
 import { CalendarCacheEventService } from "../CalendarCacheEventService";
 
 const mockSelectedCalendar: SelectedCalendar = {
@@ -83,27 +81,30 @@ describe("CalendarCacheEventService", () => {
         },
       ];
 
-      await service.handleEvents(mockSelectedCalendar, events);
+      const older = { ...events[0], status: "cancelled", updatedAt: new Date("2020-01-01T00:00:00Z") };
+      await service.handleEvents(mockSelectedCalendar, [...events, older]);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([
-        {
-          externalId: "event-1",
-          selectedCalendarId: "test-calendar-id",
-          start: new Date("2023-12-01T10:00:00Z"),
-          end: new Date("2023-12-01T11:00:00Z"),
-          summary: "Test Event",
-          description: "Test Description",
-          location: "Test Location",
-          isAllDay: false,
-          timeZone: "UTC",
-          originalStartTime: null,
-          recurringEventId: null,
-          externalEtag: "test-etag",
-          externalCreatedAt: new Date("2023-12-01T09:00:00Z"),
-          externalUpdatedAt: new Date("2023-12-01T09:30:00Z"),
-        },
-      ]);
-      expect(mockRepository.deleteMany).toHaveBeenCalledWith([]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith(
+        [
+          {
+            externalId: "event-1",
+            selectedCalendarId: "test-calendar-id",
+            start: new Date("2023-12-01T10:00:00Z"),
+            end: new Date("2023-12-01T11:00:00Z"),
+            summary: "Test Event",
+            description: "Test Description",
+            location: "Test Location",
+            isAllDay: false,
+            timeZone: "UTC",
+            originalStartTime: null,
+            recurringEventId: null,
+            externalEtag: "test-etag",
+            externalCreatedAt: new Date("2023-12-01T09:00:00Z"),
+            externalUpdatedAt: new Date("2023-12-01T09:30:00Z"),
+          },
+        ],
+        []
+      );
     });
 
     test("should not store free events in cache", async () => {
@@ -131,13 +132,15 @@ describe("CalendarCacheEventService", () => {
 
       await service.handleEvents(mockSelectedCalendar, events);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([]);
-      expect(mockRepository.deleteMany).toHaveBeenCalledWith([
-        {
-          selectedCalendarId: "test-calendar-id",
-          externalId: "event-1",
-        },
-      ]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith(
+        [],
+        [
+          {
+            selectedCalendarId: "test-calendar-id",
+            externalId: "event-1",
+          },
+        ]
+      );
     });
 
     test("should delete cancelled events from cache", async () => {
@@ -165,13 +168,15 @@ describe("CalendarCacheEventService", () => {
 
       await service.handleEvents(mockSelectedCalendar, events);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([]);
-      expect(mockRepository.deleteMany).toHaveBeenCalledWith([
-        {
-          selectedCalendarId: "test-calendar-id",
-          externalId: "event-1",
-        },
-      ]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith(
+        [],
+        [
+          {
+            selectedCalendarId: "test-calendar-id",
+            externalId: "event-1",
+          },
+        ]
+      );
     });
 
     test("should handle mixed event types correctly", async () => {
@@ -237,41 +242,42 @@ describe("CalendarCacheEventService", () => {
 
       await service.handleEvents(mockSelectedCalendar, events);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([
-        {
-          externalId: "event-1",
-          selectedCalendarId: "test-calendar-id",
-          start: new Date("2023-12-01T10:00:00Z"),
-          end: new Date("2023-12-01T11:00:00Z"),
-          summary: "Busy Event",
-          description: "Busy Description",
-          location: "Busy Location",
-          isAllDay: false,
-          timeZone: "UTC",
-          originalStartTime: null,
-          recurringEventId: null,
-          externalEtag: "test-etag-1",
-          externalCreatedAt: new Date("2023-12-01T09:00:00Z"),
-          externalUpdatedAt: new Date("2023-12-01T09:30:00Z"),
-        },
-      ]);
-      expect(mockRepository.deleteMany).toHaveBeenCalledWith([
-        {
-          selectedCalendarId: "test-calendar-id",
-          externalId: "event-2",
-        },
-        {
-          selectedCalendarId: "test-calendar-id",
-          externalId: "event-3",
-        },
-      ]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith(
+        [
+          {
+            externalId: "event-1",
+            selectedCalendarId: "test-calendar-id",
+            start: new Date("2023-12-01T10:00:00Z"),
+            end: new Date("2023-12-01T11:00:00Z"),
+            summary: "Busy Event",
+            description: "Busy Description",
+            location: "Busy Location",
+            isAllDay: false,
+            timeZone: "UTC",
+            originalStartTime: null,
+            recurringEventId: null,
+            externalEtag: "test-etag-1",
+            externalCreatedAt: new Date("2023-12-01T09:00:00Z"),
+            externalUpdatedAt: new Date("2023-12-01T09:30:00Z"),
+          },
+        ],
+        [
+          {
+            selectedCalendarId: "test-calendar-id",
+            externalId: "event-2",
+          },
+          {
+            selectedCalendarId: "test-calendar-id",
+            externalId: "event-3",
+          },
+        ]
+      );
     });
 
     test("should handle empty events array", async () => {
       await service.handleEvents(mockSelectedCalendar, []);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([]);
-      expect(mockRepository.deleteMany).toHaveBeenCalledWith([]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith([], []);
     });
 
     test("should handle events with missing optional fields", async () => {
@@ -299,24 +305,27 @@ describe("CalendarCacheEventService", () => {
 
       await service.handleEvents(mockSelectedCalendar, events);
 
-      expect(mockRepository.upsertMany).toHaveBeenCalledWith([
-        {
-          externalId: "event-1",
-          selectedCalendarId: "test-calendar-id",
-          start: new Date("2023-12-01T10:00:00Z"),
-          end: new Date("2023-12-01T11:00:00Z"),
-          summary: null,
-          description: null,
-          location: null,
-          isAllDay: false,
-          timeZone: null,
-          originalStartTime: null,
-          recurringEventId: null,
-          externalEtag: "",
-          externalCreatedAt: null,
-          externalUpdatedAt: null,
-        },
-      ]);
+      expect(mockRepository.upsertMany).toHaveBeenCalledWith(
+        [
+          {
+            externalId: "event-1",
+            selectedCalendarId: "test-calendar-id",
+            start: new Date("2023-12-01T10:00:00Z"),
+            end: new Date("2023-12-01T11:00:00Z"),
+            summary: null,
+            description: null,
+            location: null,
+            isAllDay: false,
+            timeZone: null,
+            originalStartTime: null,
+            recurringEventId: null,
+            externalEtag: "",
+            externalCreatedAt: null,
+            externalUpdatedAt: null,
+          },
+        ],
+        []
+      );
     });
   });
 

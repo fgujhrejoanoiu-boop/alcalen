@@ -1,11 +1,10 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
-
 import type { PrismaClient } from "@calcom/prisma";
 import type { CalendarCacheEvent } from "@calcom/prisma/client";
-
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { CalendarCacheEventRepository } from "../CalendarCacheEventRepository";
 
 const mockPrismaClient = {
+  $transaction: vi.fn(async (rows: Promise<unknown>[]): Promise<unknown[]> => Promise.all(rows)),
   calendarCacheEvent: {
     findMany: vi.fn(),
     upsert: vi.fn(),
@@ -84,6 +83,16 @@ describe("CalendarCacheEventRepository", () => {
   });
 
   describe("upsertMany", () => {
+    test("rejects a partially failed page and includes cancellations in the same transaction", async () => {
+      vi.mocked(mockPrismaClient.calendarCacheEvent.upsert).mockRejectedValueOnce(new Error("write failed"));
+      const removals = [{ externalId: "cancelled-1", selectedCalendarId: "test-calendar-id" }];
+      await expect(repository.upsertMany([mockCalendarCacheEvent], removals)).rejects.toThrow("write failed");
+      expect(mockPrismaClient.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrismaClient.calendarCacheEvent.deleteMany).toHaveBeenCalledWith({
+        where: { OR: removals },
+      });
+    });
+
     test("should upsert multiple events", async () => {
       const events = [mockCalendarCacheEvent];
       vi.mocked(mockPrismaClient.calendarCacheEvent.upsert).mockResolvedValue(mockCalendarCacheEvent);
@@ -105,6 +114,11 @@ describe("CalendarCacheEventRepository", () => {
           location: mockCalendarCacheEvent.location,
           isAllDay: mockCalendarCacheEvent.isAllDay,
           timeZone: mockCalendarCacheEvent.timeZone,
+          externalEtag: mockCalendarCacheEvent.externalEtag,
+          externalCreatedAt: mockCalendarCacheEvent.externalCreatedAt,
+          externalUpdatedAt: mockCalendarCacheEvent.externalUpdatedAt,
+          originalStartTime: mockCalendarCacheEvent.originalStartTime,
+          recurringEventId: mockCalendarCacheEvent.recurringEventId,
         },
         create: mockCalendarCacheEvent,
       });
