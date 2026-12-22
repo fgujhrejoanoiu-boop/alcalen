@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
 import { createRebacSubteamHierarchyPrismaRouteHandlers } from "../../../../../../../auth/subteams-rebac/r22_rebac_subteams_org_hierarchy_prisma_repository";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f62", createRebacSubteamHierarchyPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f62", (deps) =>
+    createRebacSubteamHierarchyPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {

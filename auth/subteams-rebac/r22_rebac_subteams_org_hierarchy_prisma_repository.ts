@@ -111,7 +111,33 @@ function buildRebacSubteamPayload(
 }
 
 function createRebacSubteamHierarchyPrismaRouteHandlers(deps: RebacSubteamHierarchyPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ARCHIVED" || (row.status === "FROZEN" && params.status !== "ARCHIVED"))
+        return conflict;
+      if (params.status === "FROZEN" || params.status === "ARCHIVED" || params.status === "DEGRADED_FALLBACK")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            strictIsolation: true,
+            inheritedRoles: [],
+            delegatedAdminCount: 0,
+            effectivePermissionCount: 0,
+            hierarchyTupleDigest: null,
+            zedProofSignature: null,
+          },
+        });
+      if (row.status === "DEGRADED_FALLBACK" && params.status === "ACTIVE") return conflict;
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F62",
     deps.prisma.alcalenRebacSubteamHierarchyF62,
     deps.prisma.alcalenUsageLedger
