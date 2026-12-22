@@ -42,7 +42,7 @@ export class CalendarCacheEventService {
       if (prior?.updatedAt && event.updatedAt && prior.updatedAt > event.updatedAt) continue;
       revisions.set(event.id, event);
     }
-    for (const event of revisions.values()) {
+    for (const event of Array.from(revisions.values())) {
       // not storing free or cancelled events
       if (event.busy && event.status !== "cancelled") {
         if (!event.start || !event.end || !(event.start < event.end)) throw Error("Invalid busy event range");
