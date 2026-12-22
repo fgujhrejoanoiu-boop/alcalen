@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
+import { signReview } from "../../api/mcp/review-proof";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import type { AlcalenBatch7PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import type {
@@ -34,12 +35,22 @@ const autonomousAgentV2CreateSchema = z.object({
   planEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
 });
 
-const autonomousAgentV2UpdateSchema = z.object({
-  id: z.string().min(1),
-  expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "BUDGET_HALTED", "DEGRADED_FALLBACK"]).optional(),
-  sandboxSpinUpMs: z.number().min(0).max(10000).optional(),
-});
+const autonomousAgentV2UpdateSchema = z
+  .object({
+    id: z.string().min(1),
+    expectedVersion: z.number().int().min(1),
+    status: z.enum(["ACTIVE", "BUDGET_HALTED", "DEGRADED_FALLBACK"]).optional(),
+    sandboxSpinUpMs: z.number().min(0).max(10000).optional(),
+    review: z
+      .object({ decision: z.enum(["APPROVE", "REJECT"]), goalPrompt: z.string().min(4).max(512) })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (r) => !r.review || (!r.status && r.sandboxSpinUpMs === undefined),
+    "Review the plan separately from lifecycle changes"
+  );
 
 type AutonomousAgentV2CreateInput = z.infer<typeof autonomousAgentV2CreateSchema>;
 type AutonomousAgentV2UpdateInput = z.infer<typeof autonomousAgentV2UpdateSchema>;
@@ -94,8 +105,58 @@ function evaluateBoundedPlanGraph(
   };
 }
 
-function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2PrismaDeps) {
+function planDigest(
+  tenantId: string,
+  requesterId: string,
+  input: AutonomousAgentV2CreateInput,
+  secret: string
+) {
+  return createHmac("sha256", secret)
+    .update(
+      JSON.stringify([
+        tenantId,
+        requesterId,
+        input.goalPrompt,
+        input.steps,
+        input.maxSteps,
+        input.tokenBudget,
+      ])
+    )
+    .digest("hex");
+}
+function proposeAgentPlan(
+  input: AutonomousAgentV2CreateInput,
+  actor: { tenantId: string; actorId: string },
+  degraded: boolean,
+  secret: string
+) {
+  const planEval = evaluateBoundedPlanGraph(input.steps, input.maxSteps, input.tokenBudget);
+  if (!planEval.withinBounds)
+    throw new AlcalenDomainInvariantError(422, planEval.haltReason, "Plan exceeds execution limits");
+  const executionTraceDigest = planDigest(actor.tenantId, actor.actorId, input, secret);
+  return {
+    requesterId: actor.actorId,
+    contractVersion: "internal.core.v1",
+    approvalRequired: input.steps.some((s) => s.phase === "act"),
+    steps: input.steps,
+    executionState: "PROPOSED",
+    maxSteps: input.maxSteps,
+    tokenBudget: input.tokenBudget,
+    executedSteps: 0,
+    consumedTokens: 0,
+    estimatedTokens: planEval.consumedTokens,
+    withinBounds: planEval.withinBounds,
+    haltReason: planEval.haltReason,
+    sandboxSpinUpMs: input.sandboxSpinUpMs,
+    slaTargetSpinUpMs: 1500,
+    slaCompliant: input.sandboxSpinUpMs < 1500,
+    executionTraceDigest,
+    degradedFallback: degraded,
+  };
+}
+function agentHandlers(deps: AutonomousAgentV2PrismaDeps, reviewing = false) {
   class LifecycleRepository extends PrismaAlcalenStateRepository {
+    supervisor?: string;
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
@@ -104,6 +165,53 @@ function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2Prism
       const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
       if (row.version !== params.expectedVersion) return conflict;
       if (row.status === "BUDGET_HALTED") return conflict;
+      const stored = JSON.parse(row.payloadJson);
+      if (stored.executionState === "REJECTED") return conflict;
+      if (params.payload.review) {
+        const reviewerId = this.supervisor;
+        const requesterId = stored.requesterId;
+        if (!reviewerId || typeof requesterId !== "string" || reviewerId === requesterId)
+          throw new AlcalenDomainInvariantError(
+            403,
+            "INDEPENDENT_REVIEW_REQUIRED",
+            "A separate administrator must review the plan"
+          );
+        if (
+          row.status !== "ACTIVE" ||
+          stored.executionState !== "PROPOSED" ||
+          stored.degradedFallback ||
+          stored.withinBounds !== true
+        )
+          return conflict;
+        const review = params.payload.review as NonNullable<AutonomousAgentV2UpdateInput["review"]>;
+        const input = autonomousAgentV2CreateSchema.safeParse({ ...stored, goalPrompt: review.goalPrompt });
+        if (!input.success || !input.data.steps.some((step) => step.phase === "act")) return conflict;
+        const operation = planDigest(params.tenantId, requesterId, input.data, deps.signingSecret);
+        if (operation !== stored.executionTraceDigest) return conflict;
+        const receipt = signReview(
+          {
+            kind: "plan",
+            tenantId: params.tenantId,
+            id: row.id,
+            expectedVersion: row.version,
+            requesterId,
+            reviewerId,
+            operation,
+            decision: review.decision,
+          },
+          deps.signingSecret
+        );
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            ...receipt,
+            decision: review.decision,
+            executionState: review.decision === "APPROVE" ? "APPROVED_PENDING_DISPATCH" : "REJECTED",
+          },
+        });
+      }
+      if (stored.executionState === "APPROVED_PENDING_DISPATCH" && params.status !== "BUDGET_HALTED")
+        return conflict;
       const elapsed = params.payload.sandboxSpinUpMs;
       const halted = params.status === "BUDGET_HALTED";
       return super.updateWithOptimisticLock({
@@ -117,6 +225,8 @@ function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2Prism
                 withinBounds: false,
                 haltReason: "BUDGET_HALTED",
                 executionTraceDigest: null,
+                decisionProof: null,
+                decision: null,
               }
             : {}),
         },
@@ -134,7 +244,12 @@ function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2Prism
     eventType: "com.meridian.r18.self_optimizing_autonomous_domain_agent_v2.v1",
     routePath: "/api/v2/alcalen/self-optimizing-autonomous-domain-agent-v2",
     repository,
-    resolveAuth: deps.resolveAuth,
+    resolveAuth: async (req) => {
+      const auth = await deps.resolveAuth(req);
+      if (reviewing && auth.ok && auth.actor.roles.includes("admin"))
+        repository.supervisor = auth.actor.actorId;
+      return auth;
+    },
     signingSecret: deps.signingSecret,
     createSchema: autonomousAgentV2CreateSchema,
     updateSchema: autonomousAgentV2UpdateSchema,
@@ -142,44 +257,18 @@ function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2Prism
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.planNodes && input.planEdges ? { nodes: input.planNodes, edges: input.planEdges } : null,
-    computeDomainPayload: (input, actor, degraded) => {
-      const planEval = evaluateBoundedPlanGraph(input.steps, input.maxSteps, input.tokenBudget);
-      if (!planEval.withinBounds)
-        throw new AlcalenDomainInvariantError(422, planEval.haltReason, "Plan exceeds execution limits");
-      const executionTraceDigest = createHmac("sha256", deps.signingSecret)
-        .update(
-          JSON.stringify([
-            actor.tenantId,
-            actor.actorId,
-            input.goalPrompt,
-            input.steps,
-            input.maxSteps,
-            input.tokenBudget,
-          ])
-        )
-        .digest("hex");
-      return {
-        contractVersion: "internal.core.v1",
-        approvalRequired: input.steps.some((s) => s.phase === "act"),
-        steps: input.steps,
-        executionState: "PROPOSED",
-        maxSteps: input.maxSteps,
-        tokenBudget: input.tokenBudget,
-        executedSteps: 0,
-        consumedTokens: 0,
-        estimatedTokens: planEval.consumedTokens,
-        withinBounds: planEval.withinBounds,
-        haltReason: planEval.haltReason,
-        sandboxSpinUpMs: input.sandboxSpinUpMs,
-        slaTargetSpinUpMs: 1500,
-        slaCompliant: input.sandboxSpinUpMs < 1500,
-        executionTraceDigest,
-        degradedFallback: degraded,
-      };
-    },
+    computeDomainPayload: (input, actor, degraded) =>
+      proposeAgentPlan(input, actor, degraded, deps.signingSecret),
   });
 }
 
+function createAutonomousAgentV2PrismaRouteHandlers(deps: AutonomousAgentV2PrismaDeps) {
+  const base = agentHandlers(deps);
+  // Keep each reviewer identity local to its own request, sharing only the quota and circuit.
+  const patch = (request: Request) =>
+    agentHandlers({ ...deps, rateLimiter: base.limiter, circuitBreaker: base.circuit }, true).PATCH(request);
+  return { ...base, PATCH: patch };
+}
 export {
   autonomousAgentV2CreateSchema,
   autonomousAgentV2UpdateSchema,
