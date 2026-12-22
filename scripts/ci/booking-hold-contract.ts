@@ -24,6 +24,7 @@ function verifyHostLease(
     await prisma.$disconnect();
   });
   const setup = () => setupLease(post, makePayload, count, remove, secret);
+  verifyLeaseRaces(setup, count);
   it("reserves one complete set across competing bookings and replays the winner once", async () => {
     const { booking, submit, slots, tenantId } = await setup();
     const input = await Promise.all([booking(), booking()]);
@@ -105,6 +106,67 @@ function verifyHostLease(
   });
 }
 
+function verifyLeaseRaces(setup: () => ReturnType<typeof setupLease>, count: number) {
+  it("serializes fifty simultaneous attempts without partial leases or duplicate billing", async ({
+    annotate,
+  }) => {
+    const { booking, submit, slots, tenantId } = await setup();
+    const inputs = await Promise.all(Array.from({ length: 50 }, () => booking()));
+    const attempts = await Promise.all(
+      inputs.map(async (item) => {
+        const start = performance.now();
+        const response = await submit(item.uid, randomUUID());
+        return { code: response.status, elapsed: performance.now() - start };
+      })
+    );
+    expect(attempts.filter((r) => r.code === 201)).toHaveLength(1);
+    expect(attempts.map((r) => r.code).sort()).toEqual([201, ...Array.from({ length: 49 }, () => 409)]);
+    expect(await slots()).toHaveLength(count);
+    expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(1);
+    expect(await prisma.alcalenCreateReceipt.count({ where: { tenantId } })).toBe(1);
+    const ordered = attempts.map((v) => v.elapsed).sort((a, b) => a - b);
+    await annotate("50 attempts, local p95 " + ordered[47].toFixed(1) + " ms including contention");
+  }, 20000);
+  it("denies a replay when a host is no longer a team member but permits release", async () => {
+    const { booking, submit, ids, team, slots, release } = await setup();
+    const { uid } = await booking();
+    const key = randomUUID();
+    const first = await submit(uid, key);
+    expect(first.status).toBe(201);
+    const record = (await first.json()).data;
+    await prisma.membership.update({
+      where: { userId_teamId: { teamId: team.id, userId: ids[0] } },
+      data: { accepted: false },
+    });
+    expect((await submit(uid, key)).status).toBe(403);
+    expect((await release(record.id, record.version)).status).toBe(200);
+    expect(await slots()).toHaveLength(0);
+  });
+  it("rechecks intervening absences and confirmed bookings before replay", async () => {
+    const { booking, submit, ids, startTime, endTime, tenantId } = await setup();
+    const { uid } = await booking();
+    const key = randomUUID();
+    expect((await submit(uid, key)).status).toBe(201);
+    const absence = await prisma.outOfOfficeEntry.create({
+      data: { uuid: randomUUID(), userId: ids[0], start: startTime, end: endTime },
+    });
+    expect((await submit(uid, key)).status).toBe(409);
+    await prisma.outOfOfficeEntry.delete({ where: { id: absence.id } });
+    expect((await submit(uid, key)).status).toBe(200);
+    await prisma.booking.create({
+      data: {
+        uid: randomUUID(),
+        title: "Intervening booking",
+        startTime,
+        endTime,
+        status: "ACCEPTED",
+        userId: ids[0],
+      },
+    });
+    expect((await submit(uid, key)).status).toBe(409);
+    expect(await prisma.alcalenUsageLedger.count({ where: { tenantId } })).toBe(1);
+  });
+}
 async function setupLease(
   post: (r: Request) => Promise<Response>,
   makePayload: (ids: string[]) => Record<string, unknown>,

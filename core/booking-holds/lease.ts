@@ -55,7 +55,8 @@ async function availableHosts(
   teamId: number,
   ids: number[],
   start: Date,
-  end: Date
+  end: Date,
+  existingSlotIds: number[] = []
 ) {
   // Acquire candidate locks in the same order across event types, including cross-team hosts.
   const hosts = await tx.$queryRaw<{ userId: number; weight: number | null; fixed: boolean }[]>`
@@ -74,6 +75,19 @@ async function availableHosts(
   const dayStart = new Date(start);
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayEnd = new Date(dayStart.getTime() + 86400000);
+  const holds = await tx.selectedSlots.findMany({
+    where: {
+      ...unexpired,
+      ...(existingSlotIds.length ? { id: { notIn: existingSlotIds } } : {}),
+      slotUtcStartDate: { lt: end },
+      slotUtcEndDate: { gt: start },
+    },
+    select: { userId: true },
+  });
+  // After acquiring the host locks, losing contenders only need the live lease check.
+  const occupied = new Set(holds.map((h) => h.userId));
+  if (ids.every((id) => occupied.has(id)) || hosts.some((h) => h.fixed && occupied.has(h.userId)))
+    unavailable();
   const busy = await tx.booking.findMany({
     where: {
       userId,
@@ -87,11 +101,9 @@ async function availableHosts(
     where: { userId, start: { lt: end }, end: { gt: start } },
     select: { userId: true },
   });
-  const holds = await tx.selectedSlots.findMany({
-    where: { ...unexpired, slotUtcStartDate: { lt: end }, slotUtcEndDate: { gt: start } },
-    select: { userId: true },
-  });
   const blocked = new Set([...busy, ...leave, ...holds].map((x) => x.userId));
+  if (ids.every((id) => blocked.has(id)) || hosts.some((h) => h.fixed && blocked.has(h.userId)))
+    unavailable();
   const loads = await tx.booking.groupBy({
     by: ["userId"],
     where: {
@@ -190,5 +202,5 @@ async function reserveHosts(
     endTime: endTime.toISOString(),
   };
 }
-export { reserveHosts, lockTeamBooking, teamPrincipal };
+export { reserveHosts, lockTeamBooking, teamPrincipal, availableHosts };
 export type { AvailableHost };

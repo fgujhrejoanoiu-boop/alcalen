@@ -5,6 +5,7 @@ import {
   AlcalenDomainInvariantError,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
+import { availableHosts } from "./lease";
 
 const holdSchema = z.object({
   bookingUid: z.string().min(1),
@@ -67,6 +68,18 @@ class HeldBookingRepository extends PrismaAlcalenStateRepository {
         (await this.tx.selectedSlots.count({ where })) !== hold.heldHostIds.length)
     )
       stale();
+    if (ensureActive) {
+      const hosts = await availableHosts(
+        this.tx,
+        booking.eventTypeId,
+        Number(tenantId.slice(5)),
+        hold.heldHostIds,
+        booking.startTime,
+        booking.endTime,
+        hold.heldSlotIds
+      );
+      if (hosts.length !== hold.heldHostIds.length || releaseAt.getTime() <= Date.now()) stale();
+    }
     return where;
   }
   override async createOrDeduplicate(
