@@ -14,7 +14,13 @@ const input = schema.parse({
   releaseTag: "v1.0",
   targetRuntime: "helm_k8s",
   zeroExternalEgressVerified: true,
-  releaseEvidence: { artifactSha256: "a".repeat(64), sbomSha256: "b".repeat(64), signature: "0".repeat(128) },
+  releaseEvidence: {
+    issuedAt: new Date(Date.now() - 60000).toISOString(),
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    artifactSha256: "a".repeat(64),
+    sbomSha256: "b".repeat(64),
+    signature: "0".repeat(128),
+  },
 });
 it("requires a trusted signature covering the tenant, image, SBOM and runtime", () => {
   if (!input.releaseEvidence) throw Error("Missing evidence");
@@ -24,6 +30,23 @@ it("requires a trusted signature covering the tenant, image, SBOM and runtime", 
   expect(verifyRelease("other", signed, key)).toBe(false);
   expect(verifyRelease("org", signed, "bad-key")).toBe(false);
   expect(verifyRelease("org", { ...signed, targetRuntime: "nomad" }, key)).toBe(false);
+  for (const [issued, expires] of [
+    [-5000, -1000],
+    [30000, 60000],
+  ]) {
+    const sample = {
+      ...input,
+      releaseEvidence: {
+        ...input.releaseEvidence,
+        issuedAt: new Date(Date.now() + issued).toISOString(),
+        expiresAt: new Date(Date.now() + expires).toISOString(),
+      },
+    };
+    sample.releaseEvidence.signature = sign(null, releaseStatement("org", sample), privateKey).toString(
+      "hex"
+    );
+    expect(verifyRelease("org", sample, key)).toBe(false);
+  }
   for (const changed of [{ artifactSha256: "f".repeat(64) }, { sbomSha256: "c".repeat(64) }])
     expect(
       verifyRelease("org", { ...signed, releaseEvidence: { ...signed.releaseEvidence, ...changed } }, key)

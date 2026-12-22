@@ -9,6 +9,7 @@ import type {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import { verifyHmacSignature } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -29,6 +30,8 @@ const airGappedEnterpriseKitCreateSchema = z.object({
     }, "Expected credential-free HTTPS registry"),
   releaseEvidence: z
     .object({
+      issuedAt: z.string().datetime(),
+      expiresAt: z.string().datetime(),
       artifactSha256: z.string().regex(/^[a-f0-9]{64}$/),
       sbomSha256: z.string().regex(/^[a-f0-9]{64}$/),
       signature: z.string().regex(/^[a-f0-9]{128}$/),
@@ -76,7 +79,7 @@ interface EnterpriseKitManifestEvaluation {
 function releaseStatement(tenantId: string, input: AirGappedEnterpriseKitCreateInput): Buffer {
   return Buffer.from(
     JSON.stringify([
-      "airgap.release.v1",
+      "airgap.release.v2",
       tenantId,
       input.releaseTag,
       input.targetRuntime,
@@ -84,6 +87,8 @@ function releaseStatement(tenantId: string, input: AirGappedEnterpriseKitCreateI
       input.sbomFormat,
       input.fips140Mode,
       input.zeroExternalEgressVerified,
+      input.releaseEvidence?.issuedAt,
+      input.releaseEvidence?.expiresAt,
       input.releaseEvidence?.artifactSha256,
       input.releaseEvidence?.sbomSha256,
     ])
@@ -95,6 +100,11 @@ function verifyRelease(
   key = runtimeEnv.ALCALEN_RELEASE_PUBLIC_KEY
 ): boolean {
   if (!key || !input.releaseEvidence) return false;
+  const now = Date.now();
+  if (
+    !(Date.parse(input.releaseEvidence.issuedAt) <= now && now < Date.parse(input.releaseEvidence.expiresAt))
+  )
+    return false;
   try {
     const publicKey = createPublicKey(key);
     return (
@@ -157,6 +167,8 @@ function buildEnterpriseKitPayload(
     fips140Mode: input.fips140Mode,
     zeroExternalEgressVerified: evaluation.airGapCompliant,
     releaseEvidence: input.releaseEvidence,
+    releaseAuthorityValidAtRegistration: verifyRelease(tenantId, input),
+    localBundleCheckRequired: true,
     reportedZeroEgress: input.zeroExternalEgressVerified,
     airGapCompliant: !degraded && evaluation.airGapCompliant,
     licenseKeyHash: evaluation.licenseKeyHash,
@@ -168,6 +180,25 @@ function buildEnterpriseKitPayload(
 
 function createAirGappedEnterpriseKitPrismaRouteHandlers(deps: AirGappedEnterpriseKitPrismaDeps) {
   class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async createOrDeduplicate(
+      params: Parameters<PrismaAlcalenStateRepository["createOrDeduplicate"]>[0]
+    ) {
+      const result = await super.createOrDeduplicate(params);
+      if (result.deduplicated) {
+        const data = JSON.parse(result.record.payloadJson);
+        if (
+          result.record.status === "REVOKED" ||
+          ((data.airGapCompliant || data.releaseAuthorityValidAtRegistration) &&
+            !params.payload.releaseAuthorityValidAtRegistration)
+        )
+          throw new AlcalenDomainInvariantError(
+            409,
+            "RELEASE_INVALID",
+            "Recheck the release authority and validity period"
+          );
+      }
+      return result;
+    }
     override async updateWithOptimisticLock(
       params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
     ) {
