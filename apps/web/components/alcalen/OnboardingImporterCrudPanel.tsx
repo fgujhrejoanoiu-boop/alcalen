@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import type { Batch4AuthConfig, Batch4CrudRecord } from "./AlcalenBatch4CrudClient";
@@ -10,6 +9,7 @@ import {
   reduceBatch4CrudState,
 } from "./AlcalenBatch4CrudClient";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, type TeamScope } from "./BookingWorkspace";
 
 const ONBOARDING_IMPORTER_ENDPOINT = BATCH4_ENDPOINTS.f19;
 
@@ -316,6 +316,88 @@ function OnboardingImporterCrudPanel(props: OnboardingImporterCrudPanelProps): R
     </section>
   );
 }
+
+function OnboardingImporterCrudPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "onboarding-importer",
+        title: "Import a template",
+        description:
+          "Stage a provider template for review before it goes live. Staging does not publish booking links.",
+        submit: "Stage template",
+        fields: (
+          <>
+            <label className="grid gap-2 font-medium text-sm">
+              Source
+              <select
+                className="rounded-md border border-default bg-default px-3 py-2 font-normal"
+                name="provider">
+                <option value="calendly">Calendly</option>
+                <option value="chilipiper">Chili Piper</option>
+                <option value="csv">CSV</option>
+                <option value="ics">iCalendar</option>
+              </select>
+            </label>
+            <InputField name="workspace" label="Workspace slug" minLength={2} maxLength={80} />
+            <InputField name="timezone" label="Time zone" placeholder="Europe/London" maxLength={80} />
+            <InputField name="external" label="Original template ID" maxLength={160} />
+            <InputField name="title" label="Template title" maxLength={250} />
+            <InputField name="duration" label="Duration in minutes" type="number" min={5} max={480} />
+            <InputField
+              name="lcp"
+              label="Observed page load (LCP in ms)"
+              type="number"
+              min={0}
+              max={30000}
+              step="any"
+            />
+          </>
+        ),
+        payload: (form) => ({
+          workspaceSlug: field(form, "workspace"),
+          timezone: field(form, "timezone"),
+          sourceProvider: field(form, "provider"),
+          stage: "IMPORT",
+          completedSteps: ["select_template"],
+          lcpMs: Number(field(form, "lcp")),
+          importedTemplates: [
+            {
+              externalId: field(form, "external"),
+              title: field(form, "title"),
+              durationMinutes: Number(field(form, "duration")),
+            },
+          ],
+        }),
+        summary: (data) => (
+          <>
+            {[
+              data.workspaceSlug,
+              data.timezone,
+              data.stage,
+              String(data.importedTemplateCount) + " staged",
+            ].join(" · ")}
+            {Array.isArray(data.normalizedTemplates) &&
+              data.normalizedTemplates.map((entry) => (
+                <span key={entry.templateId} className="block font-normal text-sm">
+                  {entry.title} · {entry.durationMinutes} min · /{entry.slug}
+                </span>
+              ))}
+          </>
+        ),
+        edit: (item) =>
+          item.status !== "COMPLETED" &&
+          item.config.stage === "IMPORT" &&
+          Array.isArray(item.config.completedSteps)
+            ? { label: "Review templates", changes: { stage: "TEMPLATE_PREVIEW" } }
+            : null,
+        removeLabel: "Remove staged import",
+      }}
+    />
+  );
+}
+export { OnboardingImporterCrudPanelWorkspace };
 
 export { ONBOARDING_IMPORTER_ENDPOINT, OnboardingImporterCrudPanel };
 export type { OnboardingImporterCrudPanelProps };
