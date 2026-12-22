@@ -33,8 +33,8 @@ const spamBotBookingShieldCreateSchema = z.object({
 const spamBotBookingShieldUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "CHALLENGED", "BLOCKED", "ALLOWLISTED", "DEGRADED_FALLBACK"]).optional(),
-  turnstileScore: z.number().min(0).max(1).optional(),
+  status: z.enum(["ACTIVE", "BLOCKED", "CHALLENGED", "DEGRADED_FALLBACK"]).optional(),
+  turnstileScore: z.never().optional(),
 });
 
 type BookingShieldVerdict = "ALLOW" | "CHALLENGE" | "BLOCK";
@@ -122,7 +122,30 @@ function evaluateBookingShieldRisk(input: {
 }
 
 function createSpamBotBookingShieldPrismaRouteHandlers(deps: SpamBotBookingShieldPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "BLOCKED" || (row.status === "CHALLENGED" && params.status === "ACTIVE"))
+        return conflict;
+      if (params.status === "BLOCKED" || params.status === "CHALLENGED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            verdict: params.status === "BLOCKED" ? "BLOCK" : "CHALLENGE",
+            shieldProofDigest: null,
+            zeroPiiAuditSummary: null,
+            bookingAuthorized: false,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     BOOKING_SHIELD_FEATURE_ID,
     deps.prisma.alcalenSpamBotBookingShieldF63,
     deps.prisma.alcalenUsageLedger
@@ -166,6 +189,7 @@ function createSpamBotBookingShieldPrismaRouteHandlers(deps: SpamBotBookingShiel
         honeypotTriggered: input.honeypotTriggered,
         riskScore: evaluation.riskScore,
         verdict: evaluation.verdict,
+        bookingAuthorized: false,
         emailDomainHash: evaluation.emailDomainHash,
         shieldProofDigest: evaluation.shieldProofDigest,
         zeroPiiAuditSummary: evaluation.zeroPiiAuditSummary,

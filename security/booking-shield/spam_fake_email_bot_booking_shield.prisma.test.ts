@@ -321,7 +321,6 @@ describe("R18-F63 Spam, Fake-Email & Bot Booking Shield", () => {
           id: createdBody.data.id,
           expectedVersion: 1,
           status: "BLOCKED",
-          turnstileScore: 0.1,
         }),
       })
     );

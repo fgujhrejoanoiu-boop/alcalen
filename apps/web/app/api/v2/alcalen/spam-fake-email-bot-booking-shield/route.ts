@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { createSpamBotBookingShieldPrismaRouteHandlers } from "../../../../../../../security/booking-shield/spam_fake_email_bot_booking_shield_prisma_repository";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f63", createSpamBotBookingShieldPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f63", (deps) =>
+    createSpamBotBookingShieldPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {
