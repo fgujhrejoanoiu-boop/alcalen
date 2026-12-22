@@ -159,7 +159,51 @@ function computeDynamicOverlaySlots(
 }
 
 function createDynamicCalendarOverlayPrismaRouteHandlers(deps: DynamicCalendarOverlayPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "EXPIRED") return conflict;
+      if (params.status === "EXPIRED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            rankedCandidateSlots: [],
+            hostCalendarId: null,
+            icsFeedDigest: null,
+            overlaySessionDigest: null,
+            transientBusyBlockCount: 0,
+            anonIcsFallbackActive: false,
+            effectiveProvider: null,
+            recommendedState: "EXPIRED",
+          },
+        });
+      const prior = JSON.parse(row.payloadJson);
+      const friction = params.payload.oauthFrictionDetected ?? prior.oauthFrictionDetected;
+      const fallback = friction || prior.provider === "anon_ics";
+      if (params.status === "ANON_ICS_FALLBACK" && !fallback) return conflict;
+      const latency = params.payload.overlayLoadLatencyMs ?? prior.overlayLoadLatencyMs;
+      const resolved = fallback ? "ANON_ICS_FALLBACK" : "ACTIVE";
+      const changed = latency !== prior.overlayLoadLatencyMs || friction !== prior.oauthFrictionDetected;
+      return super.updateWithOptimisticLock({
+        ...params,
+        status: (params.status ?? row.status) === "PAUSED" ? "PAUSED" : resolved,
+        payload: {
+          ...params.payload,
+          effectiveProvider: fallback ? "anon_ics" : prior.provider,
+          anonIcsFallbackActive: fallback,
+          recommendedState: fallback ? "ANON_ICS_FALLBACK" : "ACTIVE",
+          slaWithin300msOverlay: latency < 300,
+          ...(changed ? { overlaySessionDigest: null } : {}),
+        },
+      });
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F53",
     deps.prisma.alcalenDynamicCalendarOverlayF53,
     deps.prisma.alcalenUsageLedger
