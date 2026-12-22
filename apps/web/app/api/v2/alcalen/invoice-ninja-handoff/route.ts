@@ -1,8 +1,15 @@
+import type { PrismaTransaction } from "@calcom/prisma";
 import { createInvoiceNinjaHandoffPrismaRouteHandlers } from "../../../../../../../billing/invoice-handoff/invoice_ninja_handoff_prisma_repository";
+import { authorizeBookingTeam } from "../../../../../../../core/booking-holds/access";
 import { getSingleFeatureRouteHandlers } from "../../../../../../api/v2/src/modules/alcalen/alcalen-single-feature-runtime";
 
 function getHandlers() {
-  return getSingleFeatureRouteHandlers("f49", createInvoiceNinjaHandoffPrismaRouteHandlers);
+  return getSingleFeatureRouteHandlers<PrismaTransaction>("f49", (deps) =>
+    createInvoiceNinjaHandoffPrismaRouteHandlers({
+      ...deps,
+      resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
+    })
+  );
 }
 
 export async function GET(request: Request): Promise<Response> {

@@ -50,10 +50,8 @@ const invoiceNinjaHandoffCreateSchema = z
 const invoiceNinjaHandoffUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z
-    .enum(["ACTIVE", "DRAFT_SYNCED", "QUEUED_OUTBOX_72H", "RECONCILED", "CANCELLED", "DEGRADED_FALLBACK"])
-    .optional(),
-  r20Reachable: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "CANCELLED", "DEGRADED_FALLBACK"]).optional(),
+  r20Reachable: z.never().optional(),
 });
 
 type InvoiceLineItemInput = z.infer<typeof invoiceLineItemSchema>;
@@ -87,7 +85,7 @@ function buildInvoiceNinjaHandoffPlan(
   lineItemCount: number;
   subtotalCents: number;
   r20Reachable: boolean;
-  deliveryState: "DRAFT_SYNCED" | "QUEUED_OUTBOX_72H";
+  deliveryState: "AWAITING_R20" | "RETRY_REQUIRED";
   outboxRetryTtlHours: number;
   zeroBillingOverlapVerified: boolean;
   syncedReceiptsRatePct: number;
@@ -98,22 +96,11 @@ function buildInvoiceNinjaHandoffPlan(
 } {
   const subtotalCents = input.lineItems.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
   const outboxQueued = !input.r20Reachable || degraded;
-  const deliveryState: "DRAFT_SYNCED" | "QUEUED_OUTBOX_72H" = outboxQueued
-    ? "QUEUED_OUTBOX_72H"
-    : "DRAFT_SYNCED";
+  const deliveryState = outboxQueued ? "RETRY_REQUIRED" : "AWAITING_R20";
   const outboxRetryTtlHours = 72;
-  const zeroBillingOverlapVerified = true;
-  let syncedReceiptsRatePct = outboxQueued || input.totalReceiptsCount === 0 ? 0 : 100;
-  if (input.totalReceiptsCount !== undefined && input.totalReceiptsCount > 0) {
-    syncedReceiptsRatePct = Number(
-      (
-        (Math.min(input.syncedReceiptsCount ?? input.totalReceiptsCount, input.totalReceiptsCount) /
-          input.totalReceiptsCount) *
-        100
-      ).toFixed(2)
-    );
-  }
-
+  // A submitted plan has no delivery receipt. Only an R20 acknowledgement can confirm delivery.
+  const zeroBillingOverlapVerified = false;
+  const syncedReceiptsRatePct = 0;
   const canonicalPayload = JSON.stringify({
     tenantId,
     bookingId: input.bookingId,
@@ -144,7 +131,7 @@ function buildInvoiceNinjaHandoffPlan(
     outboxRetryTtlHours,
     zeroBillingOverlapVerified,
     syncedReceiptsRatePct,
-    kpiCompliant: zeroBillingOverlapVerified && syncedReceiptsRatePct === 100,
+    kpiCompliant: false,
     invoicePayloadDigest,
     webhookHandoffSignature,
     degradedFallback: degraded,
@@ -152,7 +139,28 @@ function buildInvoiceNinjaHandoffPlan(
 }
 
 function createInvoiceNinjaHandoffPrismaRouteHandlers(deps: InvoiceNinjaHandoffPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "CANCELLED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "CANCELLED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            deliveryState: "CANCELLED",
+            webhookHandoffSignature: null,
+            kpiCompliant: false,
+            outboxRetryTtlHours: 0,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F49",
     deps.prisma.alcalenInvoiceNinjaHandoffF49,
     deps.prisma.alcalenUsageLedger

@@ -191,11 +191,11 @@ describe("R18-F49 R20 Invoice Ninja Handoff Bridge Prisma Route Handlers", () =>
       false
     );
     expect(directPlan.subtotalCents).toBe(50_000);
-    expect(directPlan.deliveryState).toBe("DRAFT_SYNCED");
+    expect(directPlan.deliveryState).toBe("AWAITING_R20");
     expect(directPlan.outboxRetryTtlHours).toBe(72);
-    expect(directPlan.zeroBillingOverlapVerified).toBe(true);
-    expect(directPlan.syncedReceiptsRatePct).toBe(100);
-    expect(directPlan.kpiCompliant).toBe(true);
+    expect(directPlan.zeroBillingOverlapVerified).toBe(false);
+    expect(directPlan.syncedReceiptsRatePct).toBe(0);
+    expect(directPlan.kpiCompliant).toBe(false);
     expect(directPlan.invoicePayloadDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(directPlan.webhookHandoffSignature).toMatch(/^[a-f0-9]{64}$/);
 
@@ -244,11 +244,11 @@ describe("R18-F49 R20 Invoice Ninja Handoff Bridge Prisma Route Handlers", () =>
       webhookHandoffSignature: string;
     };
     expect(parsed1.subtotalCents).toBe(35_000);
-    expect(parsed1.deliveryState).toBe("DRAFT_SYNCED");
+    expect(parsed1.deliveryState).toBe("AWAITING_R20");
     expect(parsed1.outboxRetryTtlHours).toBe(72);
-    expect(parsed1.zeroBillingOverlapVerified).toBe(true);
-    expect(parsed1.syncedReceiptsRatePct).toBe(100);
-    expect(parsed1.kpiCompliant).toBe(true);
+    expect(parsed1.zeroBillingOverlapVerified).toBe(false);
+    expect(parsed1.syncedReceiptsRatePct).toBe(0);
+    expect(parsed1.kpiCompliant).toBe(false);
     expect(parsed1.invoicePayloadDigest).toHaveLength(64);
     expect(parsed1.webhookHandoffSignature).toHaveLength(64);
     expect(ledger.length).toBeGreaterThan(0);
@@ -266,7 +266,7 @@ describe("R18-F49 R20 Invoice Ninja Handoff Bridge Prisma Route Handlers", () =>
       new Request("https://alcalen.test/api/v2/alcalen/invoice-ninja-handoff", {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "RECONCILED" }),
+        body: JSON.stringify({ id: body1.data.id, expectedVersion: 1, status: "ACTIVE" }),
       })
     );
     expect(patchOk.status).toBe(200);
@@ -320,9 +320,9 @@ describe("R18-F49 R20 Invoice Ninja Handoff Bridge Prisma Route Handlers", () =>
       syncedReceiptsRatePct: number;
       kpiCompliant: boolean;
     };
-    expect(parsed.deliveryState).toBe("QUEUED_OUTBOX_72H");
+    expect(parsed.deliveryState).toBe("RETRY_REQUIRED");
     expect(parsed.outboxRetryTtlHours).toBe(72);
-    expect(parsed.zeroBillingOverlapVerified).toBe(true);
+    expect(parsed.zeroBillingOverlapVerified).toBe(false);
     expect(parsed.syncedReceiptsRatePct).toBe(0);
     expect(parsed.kpiCompliant).toBe(false);
   });
