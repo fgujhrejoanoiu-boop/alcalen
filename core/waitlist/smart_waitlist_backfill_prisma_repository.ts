@@ -28,6 +28,7 @@ const smartWaitlistBackfillCreateSchema = z.object({
       (entries) => new Set(entries.map((e) => e.contactId)).size === entries.length,
       "Duplicate waitlist contact"
     ),
+  offerExpiresAt: z.string().datetime().optional(),
   claimLatencySec: z.number().int().min(0).max(3600).default(18),
   r25BlastChannel: z.enum(["sms_and_email", "sms_only", "email_only"]).default("sms_and_email"),
   r03WebhookTopic: z.string().min(1).max(128).default("r03.waitlist.backfill.v1"),
@@ -168,9 +169,19 @@ async function reserveWaitlistSlot(
 ) {
   const key = JSON.stringify(["waitlist-v1", tenantId, slot]);
   await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`;
+  if (tenantId.startsWith("team-")) {
+    if (!/^team-[1-9]\d{0,9}$/.test(tenantId)) return false;
+    const booking = await transaction.$queryRaw<
+      { id: number }[]
+    >`SELECT b.id FROM "Booking" b JOIN "EventType" e ON e.id=b."eventTypeId"
+ WHERE b.uid=${slot} AND e."teamId"=${Number(tenantId.slice(5))} AND b.status='cancelled'
+ AND b."startTime">clock_timestamp() AT TIME ZONE 'UTC' AND b."endTime">b."startTime" FOR UPDATE OF b FOR SHARE OF e`;
+    if (!booking.length) return false;
+  }
+  // Hiding a redeemed offer must never create a second entitlement to the same slot.
   const rows = await transaction.$queryRaw<
     { id: string }[]
-  >`SELECT id FROM "alcalen_smart_waitlist_backfills_f54" WHERE "tenantId"=${tenantId} AND status='CLAIMED' AND "deletedAt" IS NULL AND "payloadJson"::jsonb->>'cancelledSlotId'=${slot} LIMIT 1`;
+  >`SELECT id FROM "alcalen_smart_waitlist_backfills_f54" WHERE "tenantId"=${tenantId} AND (status='CLAIMED' OR (status='DELETED' AND "payloadJson"::jsonb->>'claimedByContactId' IS NOT NULL)) AND "payloadJson"::jsonb->>'cancelledSlotId'=${slot} LIMIT 1`;
   return rows.length === 0;
 }
 function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackfillPrismaDeps) {
@@ -192,7 +203,10 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
           )
         )
           return conflict;
-        if (!(await deps.reserveSlot(params.tenantId, plan.cancelledSlotId))) return conflict;
+        const expires = Date.parse(plan.offerExpiresAt);
+        if (!Number.isFinite(expires) || Date.now() >= expires) return conflict;
+        if (!(await deps.reserveSlot(params.tenantId, plan.cancelledSlotId)) || Date.now() >= expires)
+          return conflict;
       } else if (candidate !== undefined) return conflict;
       const latency = params.payload.claimLatencySec;
       return super.updateWithOptimisticLock({
@@ -243,6 +257,12 @@ function createSmartWaitlistBackfillPrismaRouteHandlers(deps: SmartWaitlistBackf
 
       return {
         cancelledSlotId: input.cancelledSlotId,
+        offerExpiresAt: new Date(
+          Math.min(
+            Date.now() + 900000,
+            input.offerExpiresAt ? Date.parse(input.offerExpiresAt) : Number.POSITIVE_INFINITY
+          )
+        ).toISOString(),
         r25BlastChannel: input.r25BlastChannel,
         r03WebhookTopic: input.r03WebhookTopic,
         r38ScoringModel: input.r38ScoringModel,
