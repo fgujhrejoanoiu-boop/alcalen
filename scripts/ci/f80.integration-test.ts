@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/autonomous-natural-language-ai-execution/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/autonomous-nl-execution/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F80",
   ["autonomous-natural-language-ai-execution", primary],
   ["autonomous-nl-execution", alias],
@@ -24,5 +25,21 @@ verifyFeatureRoutes(
       [{ respectCalendarBusy: false }, 400],
     ],
     excluded: ["Route enterprise leads"],
+  },
+  {
+    "never converts an ordinary status change into a human decision": async ({ create, patch }) => {
+      const row = await create();
+      await patch(row, { hitlApproved: true }, 400);
+      const pending = await patch(row, { status: "AWAITING_HITL" });
+      await patch(pending, { status: "ACTIVE" }, 409);
+      const closed = await patch(pending, { status: "ROLLED_BACK" });
+      expect(JSON.parse(closed.payloadJson)).toMatchObject({
+        executionState: "CANCELLED_BEFORE_EXECUTION",
+        mcpTools: [],
+        auditSignature: null,
+        hitlApproved: false,
+      });
+      await patch(closed, { status: "AWAITING_HITL" }, 409);
+    },
   }
 );

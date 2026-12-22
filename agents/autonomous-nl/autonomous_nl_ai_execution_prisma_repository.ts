@@ -155,7 +155,33 @@ function buildAutonomousNlPayload(
 }
 
 function createAutonomousNlExecutionPrismaRouteHandlers(deps: AutonomousNlExecutionPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class LifecycleRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      const conflict = { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (row.version !== params.expectedVersion) return conflict;
+      if (row.status === "ROLLED_BACK") return conflict;
+      const stored = JSON.parse(row.payloadJson);
+      if (params.status === "ROLLED_BACK")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            mcpTools: [],
+            hitlApproved: false,
+            executionState: "CANCELLED_BEFORE_EXECUTION",
+            rollbackSnapshotDigest: null,
+            auditSignature: null,
+          },
+        });
+      if (row.status === "AWAITING_HITL" && params.status === "ACTIVE") return conflict;
+      if (params.status === "AWAITING_HITL" && !stored.hitlApprovalRequired) return conflict;
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new LifecycleRepository(
     "R18-F80",
     deps.prisma.alcalenAutonomousNlF80,
     deps.prisma.alcalenUsageLedger
