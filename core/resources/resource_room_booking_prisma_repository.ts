@@ -128,7 +128,31 @@ function solveOptimalResourceIntersection(input: {
 }
 
 function createResourceRoomBookingPrismaRouteHandlers(deps: ResourceRoomBookingPrismaDeps) {
-  const repository = new PrismaAlcalenStateRepository(
+  class DecisionRepository extends PrismaAlcalenStateRepository {
+    override async updateWithOptimisticLock(
+      params: Parameters<PrismaAlcalenStateRepository["updateWithOptimisticLock"]>[0]
+    ) {
+      const row = await this.findActiveById(params.tenantId, params.id);
+      if (!row) return { updated: false, reason: "NOT_FOUND" } as const;
+      if (row.version !== params.expectedVersion || row.status === "RELEASED")
+        return { updated: false, reason: "VERSION_CONFLICT" } as const;
+      if (params.status === "RELEASED")
+        return super.updateWithOptimisticLock({
+          ...params,
+          payload: {
+            selectedRoomId: null,
+            selectedSlotId: null,
+            precomputedConflictFreeSlots: [],
+            conflictFree100Pct: false,
+            roomFitWasteSeats: null,
+            graphDigest: null,
+            r22RebacChecked: false,
+          },
+        });
+      return super.updateWithOptimisticLock(params);
+    }
+  }
+  const repository = new DecisionRepository(
     "R18-F47",
     deps.prisma.alcalenResourceBookingGraphF47,
     deps.prisma.alcalenUsageLedger
