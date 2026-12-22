@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import * as primary from "../../apps/web/app/api/v2/alcalen/multi-channel-sms-whatsapp-reminders/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/sms-whatsapp-reminders/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F65",
   ["multi-channel-sms-whatsapp-reminders", primary],
   ["sms-whatsapp-reminders", alias],
@@ -22,5 +23,24 @@ verifyFeatureRoutes(
       [{ recipientPhoneE164: "+0123456789" }, 400],
       [{ recipientPhoneE164: "+4411111111111111111" }, 400],
     ],
+  },
+  {
+    "opt-out erases destination references and rejects a fabricated carrier receipt": async ({
+      create,
+      patch,
+    }) => {
+      const row = await create();
+      expect(JSON.parse(row.payloadJson).dispatchAllowed).toBe(false);
+      await patch(row, { status: "DELIVERED" }, 400);
+      await patch(row, { optInConsentVerified: true }, 400);
+      const denied = await patch(row, { optInConsentVerified: false });
+      expect(JSON.parse(denied.payloadJson)).toMatchObject({
+        dispatchAllowed: false,
+        recipientPhoneMasked: null,
+        recipientPhoneHash: null,
+        webhookSignature: null,
+      });
+      await patch(denied, { status: "ACTIVE" }, 409);
+    },
   }
 );

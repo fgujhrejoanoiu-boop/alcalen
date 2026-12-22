@@ -253,7 +253,7 @@ describe("R18-F65 Multi-Channel SMS & WhatsApp Reminders", () => {
       webhookSignature: string;
     };
     expect(payload.contractVersion).toBe("internal.core.v1");
-    expect(payload.dispatchAllowed).toBe(true);
+    expect(payload.dispatchAllowed).toBe(false);
     expect(payload.fallbackChannel).toBe("sms");
     expect(payload.recipientPhoneHash).toHaveLength(64);
     expect(payload.recipientPhoneMasked).toBe("***0123");
@@ -293,7 +293,7 @@ describe("R18-F65 Multi-Channel SMS & WhatsApp Reminders", () => {
       new Request("https://alcalen.test/api/v2/alcalen/multi-channel-sms-whatsapp-reminders", {
         method: "PATCH",
         headers: { authorization: auth, "content-type": "application/json" },
-        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 4, status: "DELIVERED" }),
+        body: JSON.stringify({ id: createdBody.data.id, expectedVersion: 4, status: "ACTIVE" }),
       })
     );
     expect(conflict.status).toBe(409);
@@ -305,8 +305,7 @@ describe("R18-F65 Multi-Channel SMS & WhatsApp Reminders", () => {
         body: JSON.stringify({
           id: createdBody.data.id,
           expectedVersion: 1,
-          status: "DELIVERED",
-          optInConsentVerified: true,
+          status: "OPTED_OUT",
         }),
       })
     );

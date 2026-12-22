@@ -30,8 +30,8 @@ const smsWhatsappReminderCreateSchema = z.object({
 const smsWhatsappReminderUpdateSchema = z.object({
   id: z.string().min(1),
   expectedVersion: z.number().int().min(1),
-  status: z.enum(["ACTIVE", "QUEUED", "DELIVERED", "OPTED_OUT", "DEGRADED_FALLBACK"]).optional(),
-  optInConsentVerified: z.boolean().optional(),
+  status: z.enum(["ACTIVE", "OPTED_OUT", "DEGRADED_FALLBACK"]).optional(),
+  optInConsentVerified: z.literal(false).optional(),
 });
 
 type SmsWhatsappReminderCreateInput = z.infer<typeof smsWhatsappReminderCreateSchema>;
@@ -133,7 +133,15 @@ function createSmsWhatsappReminderPrismaRouteHandlers(deps: SmsWhatsappReminderP
         return super.updateWithOptimisticLock({
           ...params,
           status: "OPTED_OUT",
-          payload: { optInConsentVerified: false, dispatchAllowed: false },
+          payload: {
+            optInConsentVerified: false,
+            dispatchAllowed: false,
+            dispatchRequested: false,
+            webhookSignature: null,
+            recipientPhoneHash: null,
+            recipientPhoneMasked: null,
+            fallbackChannel: null,
+          },
         });
       if (!JSON.parse(prior.payloadJson).optInConsentVerified) return conflict;
       return super.updateWithOptimisticLock(params);
@@ -184,7 +192,9 @@ function createSmsWhatsappReminderPrismaRouteHandlers(deps: SmsWhatsappReminderP
         templateLocale: input.templateLocale,
         offsetMinutesBefore: input.offsetMinutesBefore,
         optInConsentVerified: input.optInConsentVerified,
-        dispatchAllowed: plan.dispatchAllowed,
+        dispatchRequested: plan.dispatchAllowed,
+        dispatchAllowed: false,
+        consentAttested: false,
         quietHoursRespect: input.quietHoursRespect,
         deliveryLatencyMs: input.deliveryLatencyMs,
         slaCompliant: plan.slaCompliant,
