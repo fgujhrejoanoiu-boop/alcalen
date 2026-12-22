@@ -162,11 +162,10 @@ function rankWaitlistBackfillCandidates(
 // All contenders for a tenant and slot serialize in the same write transaction.
 // Use a separate read after locking to see the prior committed winner under READ COMMITTED.
 async function reserveWaitlistSlot(
-  transaction: import("@calcom/prisma").PrismaTransaction | undefined,
+  transaction: import("@calcom/prisma").PrismaTransaction,
   tenantId: string,
   slot: string
 ) {
-  if (!transaction) throw Error("Waitlist slot claims require a transaction");
   const key = JSON.stringify(["waitlist-v1", tenantId, slot]);
   await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`;
   const rows = await transaction.$queryRaw<

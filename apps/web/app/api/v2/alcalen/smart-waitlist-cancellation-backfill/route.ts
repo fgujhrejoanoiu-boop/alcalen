@@ -10,7 +10,7 @@ function getHandlers() {
   return getSingleFeatureRouteHandlers<PrismaTransaction>("f54", (deps) =>
     createSmartWaitlistBackfillPrismaRouteHandlers({
       ...deps,
-      reserveSlot: (tenantId, slot) => reserveWaitlistSlot(deps.transaction, tenantId, slot),
+      reserveSlot: (tenantId, slot) => reserveWaitlistSlot(deps.prisma, tenantId, slot),
       resolveAuth: async (request) => authorizeBookingTeam(deps.prisma, await deps.resolveAuth(request)),
     })
   );
