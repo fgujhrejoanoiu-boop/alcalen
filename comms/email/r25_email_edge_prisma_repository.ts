@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey } from "node:crypto";
+import { createTransport } from "nodemailer";
 import { z } from "zod";
 import type { AlcalenRole, GuardDecision } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
+import { runtimeEnv } from "../../apps/api/v2/src/modules/alcalen/alcalen-env";
 import type { AlcalenBatch6PrismaClient } from "../../apps/api/v2/src/modules/alcalen/alcalen-prisma-types";
 import {
   hmacSha256Hex,
@@ -9,6 +11,7 @@ import {
   verifyHmacSignature,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-resilience";
 import {
+  AlcalenDomainInvariantError,
   createAlcalenFeatureRouteHandlers,
   PrismaAlcalenStateRepository,
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
@@ -35,6 +38,9 @@ const r25EmailEdgeCreateSchema = z
       .max(253)
       .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
     threadId: z.string().regex(/^[a-zA-Z0-9_-]{2,33}$/),
+    messageText: z.string().trim().min(1).max(32768).optional(),
+    privateKey: z.never().optional(),
+    dkimPrivateKey: z.never().optional(),
     fromAddress: z.string().email(),
     toAddress: z.string().email(),
     subject: z
@@ -200,9 +206,12 @@ function buildR25EmailEdgeManifest(
     dkim: {
       selector: input.dkimSelector,
       algorithm: "hmac-sha256",
+      signed: false,
       canonicalHeaderDigest: dkim.canonicalHeaderDigest,
       signature: dkim.dkimSignature,
     },
+    deliveryState: "HEADER_PREVIEW",
+    transmitted: false,
     mtaSts,
     inboundReplyToken: inboundReply.replyToAddress,
     inboundReplyHmac: inboundReply.hmacSignature,
@@ -213,6 +222,93 @@ function buildR25EmailEdgeManifest(
   };
 }
 
+const signers = z.array(
+  z
+    .object({
+      tenantId: z.string().min(1),
+      fromAddress: z.string().email(),
+      selector: z.string().regex(/^[A-Za-z0-9_-]{1,63}$/),
+      privateKey: z.string().min(1),
+    })
+    .strict()
+);
+function signerFor(tenantId: string, input: R25EmailEdgeCreateInput) {
+  let matches: z.infer<typeof signers>;
+  try {
+    const entries = signers.parse(JSON.parse(runtimeEnv.ALCALEN_R25_SIGNERS ?? ""));
+    matches = entries.filter((e) => e.fromAddress === input.fromAddress && e.selector === input.dkimSelector);
+  } catch {
+    throw new AlcalenDomainInvariantError(503, "MAIL_CONFIG_INVALID", "Email signing is unavailable");
+  }
+  if (matches.length !== 1 || matches[0].tenantId !== tenantId || input.mtaStsMode !== "enforce")
+    throw new AlcalenDomainInvariantError(
+      403,
+      "SENDER_UNAVAILABLE",
+      "Select an authorized sender and enforced TLS policy"
+    );
+  return matches[0];
+}
+async function prepareEmail(
+  input: R25EmailEdgeCreateInput,
+  tenantId: string,
+  payload: Record<string, unknown>
+) {
+  if (!input.messageText) return payload;
+  const signer = signerFor(tenantId, input);
+  try {
+    const key = createPrivateKey(signer.privateKey);
+    if (key.asymmetricKeyType !== "rsa" || (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
+      throw Error("Invalid RSA key");
+    const transport = createTransport({
+      streamTransport: true,
+      buffer: true,
+      newline: "windows",
+      disableFileAccess: true,
+      disableUrlAccess: true,
+      dkim: {
+        domainName: input.brandDomain,
+        keySelector: signer.selector,
+        privateKey: signer.privateKey,
+        hashAlgo: "sha256",
+        cacheDir: false,
+      },
+    });
+    const { message } = await transport.sendMail({
+      from: input.fromAddress,
+      to: input.toAddress,
+      replyTo: String(payload.inboundReplyToken),
+      subject: input.subject,
+      text: input.messageText,
+    });
+    if (!Buffer.isBuffer(message)) throw Error("No buffered envelope");
+    const header = message
+      .toString("utf8")
+      .split("\r\n\r\n", 1)[0]
+      .replace(/\r\n[ \t]+/g, " ")
+      .split("\r\n")
+      .find((line) => line.startsWith("DKIM-Signature:"));
+    if (
+      !header ||
+      !header.includes("a=rsa-sha256;") ||
+      !header.includes("d=" + input.brandDomain + ";") ||
+      !header.includes("s=" + signer.selector + ";") ||
+      !header.includes("b=")
+    )
+      throw Error("Missing signature");
+    return {
+      ...payload,
+      deliveryState: "SIGNED_PREVIEW",
+      dkim: {
+        signed: true,
+        algorithm: "rsa-sha256",
+        selector: signer.selector,
+        mimeSha256: createHash("sha256").update(message).digest("hex"),
+      },
+    };
+  } catch {
+    throw new AlcalenDomainInvariantError(503, "MAIL_SIGNING_FAILED", "Message signing failed");
+  }
+}
 function createR25EmailEdgePrismaRouteHandlers(deps: R25EmailEdgePrismaDeps) {
   class LifecycleRepository extends PrismaAlcalenStateRepository {
     override async updateWithOptimisticLock(
@@ -251,8 +347,11 @@ function createR25EmailEdgePrismaRouteHandlers(deps: R25EmailEdgePrismaDeps) {
     rateLimiter: deps.rateLimiter,
     extractDag: (input) =>
       input.relayNodes && input.relayEdges ? { nodes: input.relayNodes, edges: input.relayEdges } : null,
-    computeDomainPayload: (input, actor, degraded) =>
-      buildR25EmailEdgeManifest(input, actor.tenantId, deps.signingSecret, degraded),
+    computeDomainPayload: (input, actor, degraded) => {
+      if (input.messageText) signerFor(actor.tenantId, input);
+      return buildR25EmailEdgeManifest(input, actor.tenantId, deps.signingSecret, degraded);
+    },
+    prepareCreate: (input, actor, payload) => prepareEmail(input, actor.tenantId, payload),
   });
 }
 
