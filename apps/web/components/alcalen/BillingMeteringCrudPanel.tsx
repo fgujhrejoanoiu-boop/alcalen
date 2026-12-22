@@ -1,5 +1,4 @@
 "use client";
-
 import type { FormEvent, ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import type { Batch4AuthConfig, Batch4CrudRecord } from "./AlcalenBatch4CrudClient";
@@ -10,6 +9,7 @@ import {
   reduceBatch4CrudState,
 } from "./AlcalenBatch4CrudClient";
 import { AlcalenPanelChrome } from "./AlcalenPanelChrome";
+import { BookingWorkspace, field, InputField, type TeamScope } from "./BookingWorkspace";
 
 const BILLING_METERING_ENDPOINT = BATCH4_ENDPOINTS.f20;
 
@@ -317,6 +317,96 @@ function BillingMeteringCrudPanel(props: BillingMeteringCrudPanelProps): ReactEl
     </section>
   );
 }
+
+function ReadingSource() {
+  const [ledger, setLedger] = useState(false);
+  return (
+    <>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          name="source"
+          value="ledger"
+          checked={ledger}
+          onChange={(event) => setLedger(event.currentTarget.checked)}
+        />
+        Use subscription and ledger
+      </label>
+      {!ledger && (
+        <>
+          <label className="grid gap-2 font-medium text-sm">
+            Plan
+            <select className="rounded-md border border-default bg-default px-3 py-2 font-normal" name="tier">
+              <option value="PRO">PRO</option>
+              <option value="FREE">FREE</option>
+              <option value="TEAM">TEAM</option>
+              <option value="ENTERPRISE">ENTERPRISE</option>
+            </select>
+          </label>
+          <InputField label="Included units" name="included" type="number" min={0} max={1000000000} />
+          <InputField label="Used units" name="consumed" type="number" min={0} max={1000000000} />
+          <InputField
+            label="Price per extra unit in cents"
+            name="price"
+            type="number"
+            min={0}
+            max={1000000}
+          />
+        </>
+      )}
+    </>
+  );
+}
+function BillingMeteringCrudPanelWorkspace(scope: TeamScope) {
+  return (
+    <BookingWorkspace
+      scope={scope}
+      spec={{
+        slug: "billing-metering",
+        title: "Usage and allowances",
+        description:
+          "Save a preview or take a reading from the team ledger. Ledger readings use subscription rates. Neither action issues an invoice.",
+        submit: "Save reading",
+        fields: (
+          <>
+            <InputField
+              label="UTC month (YYYY-MM)"
+              name="window"
+              pattern="[1-9][0-9]{3}-(0[1-9]|1[0-2])"
+              placeholder="2026-12"
+            />
+            <InputField label="Meter name" name="meter" minLength={2} maxLength={128} />
+            <ReadingSource />
+          </>
+        ),
+        payload: (form) => {
+          const billingWindow = field(form, "window");
+          const meterName = field(form, "meter");
+          if (form.get("source") === "ledger") return { source: "ledger", billingWindow, meterName };
+          return {
+            source: "preview",
+            planTier: field(form, "tier"),
+            billingWindow,
+            meterName,
+            includedUnits: Number(field(form, "included")),
+            consumedUnits: Number(field(form, "consumed")),
+            overageUnitPriceCents: Number(field(form, "price")),
+          };
+        },
+        summary: (data) =>
+          [
+            data.source === "ledger" ? "Ledger" : "Preview",
+            data.billingWindow,
+            data.meterName,
+            String(data.consumedUnits) + " units",
+            String(data.overageCents) + " cents over allowance",
+          ].join(" · "),
+        removeLabel: "Remove reading",
+      }}
+    />
+  );
+}
+export { BillingMeteringCrudPanelWorkspace };
 
 export { BILLING_METERING_ENDPOINT, BillingMeteringCrudPanel };
 export type { BillingMeteringCrudPanelProps };

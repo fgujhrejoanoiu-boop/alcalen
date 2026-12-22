@@ -72,7 +72,7 @@ it("counts unsampled tenant usage with the subscribed plan and blocks mid-cycle 
     secret
   );
   const key = randomUUID();
-  const replay = () =>
+  const replay = (includeAssumptions = true) =>
     POST(
       new Request("https://calendar.example.invalid/api/v2/alcalen/billing-metering", {
         method: "POST",
@@ -84,10 +84,8 @@ it("counts unsampled tenant usage with the subscribed plan and blocks mid-cycle 
         body: JSON.stringify({
           source: "ledger",
           billingWindow: window,
-          planTier: "FREE",
           meterName: "routes",
-          consumedUnits: 0,
-          includedUnits: 100,
+          ...(includeAssumptions ? { planTier: "FREE", consumedUnits: 0, includedUnits: 100 } : {}),
         }),
       })
     );
@@ -100,7 +98,7 @@ it("counts unsampled tenant usage with the subscribed plan and blocks mid-cycle 
     includedUnits: 2,
     overageCents: 5,
   });
-  expect((await replay()).status).toBe(200);
+  expect((await replay(false)).status).toBe(200);
   await prisma.teamBilling.update({ where: { id: sub.id }, data: { status: "canceled" } });
   await expect(read()).rejects.toMatchObject({ status: 403 });
   expect((await replay()).status).toBe(403);

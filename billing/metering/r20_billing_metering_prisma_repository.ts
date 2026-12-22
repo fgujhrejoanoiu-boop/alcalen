@@ -14,10 +14,10 @@ import {
 } from "../../apps/api/v2/src/modules/alcalen/alcalen-route-handler";
 import { measureLedger, windowSchema } from "./ledger";
 
-const billingMeteringCreateSchema = z.object({
+const previewReading = z.object({
   planTier: z.enum(["FREE", "PRO", "TEAM", "ENTERPRISE"]),
   billingWindow: windowSchema,
-  source: z.enum(["preview", "ledger"]).default("preview"),
+  source: z.literal("preview").default("preview"),
   meterName: z.string().min(2).max(128),
   includedUnits: z.number().int().min(0).max(1e9),
   consumedUnits: z.number().int().min(0).max(1e9),
@@ -27,6 +27,17 @@ const billingMeteringCreateSchema = z.object({
   billingNodes: z.array(z.string()).optional(),
   billingEdges: z.array(z.object({ from: z.string(), to: z.string() })).optional(),
 });
+
+const ledgerReading = previewReading
+  .pick({
+    billingWindow: true,
+    meterName: true,
+    idempotencyKey: true,
+    billingEdges: true,
+    billingNodes: true,
+  })
+  .extend({ source: z.literal("ledger") });
+const billingMeteringCreateSchema = z.union([ledgerReading, previewReading]);
 
 const billingMeteringUpdateSchema = z.object({
   id: z.string().min(1),
@@ -51,7 +62,12 @@ interface BillingMeteringPrismaDeps {
   rateLimiter?: TenantTokenBucketLimiter;
 }
 
-function evaluateUsageEntitlement(input: BillingMeteringCreateInput): {
+function evaluateUsageEntitlement(
+  input: Pick<
+    z.infer<typeof previewReading>,
+    "planTier" | "consumedUnits" | "includedUnits" | "overageUnitPriceCents"
+  >
+): {
   overageUnits: number;
   overageCents: number;
   entitlementState: "WITHIN_QUOTA" | "OVERAGE_BILLABLE" | "HARD_CAP_FREE";
@@ -117,13 +133,15 @@ function createBillingMeteringPrismaRouteHandlers(deps: BillingMeteringPrismaDep
     prepareCreate: async (input, actor, payload) => {
       if (input.source !== "ledger") return { ...payload, source: "preview" };
       const usage = await measureLedger(deps.transaction, actor, input.billingWindow, input.meterName);
-      const entitlement = evaluateUsageEntitlement({ ...input, ...usage });
+      const entitlement = evaluateUsageEntitlement(usage);
       const stripeEventIdempotencyKey = createHash("sha256")
         .update(JSON.stringify([actor.tenantId, input.billingWindow, input.meterName, usage.consumedUnits]))
         .digest("hex");
       return { ...usage, ...entitlement, source: "ledger", stripeEventIdempotencyKey };
     },
     computeDomainPayload: (input, actor, degraded) => {
+      if (input.source === "ledger")
+        return { source: input.source, billingWindow: input.billingWindow, meterName: input.meterName };
       const usage = evaluateUsageEntitlement(input);
       const stripeEventIdempotencyKey = createHash("sha256")
         .update(`${actor.tenantId}:${input.billingWindow}:${input.meterName}:${input.consumedUnits}`)
