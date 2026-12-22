@@ -1,8 +1,10 @@
+import { expect } from "vitest";
+import { issueAlcalenBearerToken } from "../../apps/api/v2/src/modules/alcalen/alcalen-auth";
 import * as primary from "../../apps/web/app/api/v2/alcalen/multi-timezone-travel-geo-override/route";
 import * as alias from "../../apps/web/app/api/v2/alcalen/travel-timezone-override/route";
-import { verifyFeatureRoutes } from "./feature-route-contract";
+import { runDurabilityChecks } from "./feature-durability";
 
-verifyFeatureRoutes(
+runDurabilityChecks(
   "R18-F61",
   ["multi-timezone-travel-geo-override", primary],
   ["travel-timezone-override", alias],
@@ -22,5 +24,46 @@ verifyFeatureRoutes(
       [{ workingHoursStart: "25:15" }, 400],
       [{ workingHoursEnd: "01:75" }, 400],
     ],
+  },
+  {
+    "accepts adjacent trips while serializing same-host overlap across keys": async ({
+      tenantId,
+      secret,
+      patch,
+    }) => {
+      const authorization =
+        "Bearer " + issueAlcalenBearerToken({ sub: "test-operator", tenantId, roles: ["admin"] }, secret);
+      const post = (key: string, start = 1, end = 4, host = "host-1") =>
+        alias.POST(
+          new Request("https://calendar.example.invalid/api/v2/alcalen/travel-timezone-override", {
+            method: "POST",
+            headers: { authorization, "idempotency-key": key, "content-type": "application/json" },
+            body: JSON.stringify({
+              hostUserId: host,
+              homeTimezone: "Europe/Berlin",
+              travelTimezone: "Asia/Tokyo",
+              tripStartIso: "2028-03-0" + start + "T10:00:00Z",
+              tripEndIso: "2028-03-0" + end + "T10:00:00Z",
+              geoCountryCode: "JP",
+            }),
+          })
+        );
+      const keys = ["receipt-first", "receipt-second"];
+      const results = await Promise.all(keys.map((key) => post(key)));
+      expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+      const winner = results.findIndex((r) => r.status === 201);
+      const saved = (await results[winner].json()).data;
+      expect((await post(keys[winner])).status).toBe(200);
+      expect((await post("adjacent", 4, 6)).status).toBe(201);
+      expect((await post("overlap", 2, 5)).status).toBe(409);
+      expect((await post("other-host", 1, 4, "host-2")).status).toBe(201);
+      const edited = await patch(saved, { travelTimezone: "Asia/Seoul" });
+      expect(JSON.parse(edited.payloadJson).scheduleSignature).not.toBe(
+        JSON.parse(saved.payloadJson).scheduleSignature
+      );
+      const closed = await patch(edited, { status: "REVERTED" });
+      await patch(closed, { status: "ACTIVE" }, 409);
+      expect((await post("replacement")).status).toBe(201);
+    },
   }
 );

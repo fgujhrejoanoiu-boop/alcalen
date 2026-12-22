@@ -119,6 +119,19 @@ function createTestDeps() {
   });
 
   const handlers = createTravelTimezoneOverridePrismaRouteHandlers({
+    reserveWindow: async (tenantId, receipt, window) =>
+      ![...rows.values()].some((row) => {
+        const prior = JSON.parse(row.payloadJson);
+        return (
+          row.tenantId === tenantId &&
+          row.idempotencyKey !== receipt &&
+          !row.deletedAt &&
+          row.status !== "REVERTED" &&
+          prior.hostUserId === window.hostUserId &&
+          Date.parse(prior.tripStartIso) < Date.parse(String(window.tripEndIso)) &&
+          Date.parse(prior.tripEndIso) > Date.parse(String(window.tripStartIso))
+        );
+      }),
     prisma: { alcalenTravelTimezoneOverrideF61: delegate, alcalenUsageLedger: usageLedger },
     resolveAuth,
     signingSecret: SIGNING_SECRET,
