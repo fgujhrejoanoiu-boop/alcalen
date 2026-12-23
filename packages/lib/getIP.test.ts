@@ -1,5 +1,5 @@
 import type { NextApiRequest } from "next";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import getIP, { parseIpFromHeaders } from "./getIP";
 
 function buildRequest(headers: Record<string, string>): Request {
@@ -21,6 +21,18 @@ describe("parseIpFromHeaders", () => {
 
   it("returns the first element when given an array", () => {
     expect(parseIpFromHeaders(["1.2.3.4", "5.6.7.8"])).toBe("1.2.3.4");
+  });
+
+  it("trims whitespace around the first value in a string", () => {
+    expect(parseIpFromHeaders("  1.2.3.4\t, 5.6.7.8")).toBe("1.2.3.4");
+  });
+
+  it("trims whitespace around the first array element", () => {
+    expect(parseIpFromHeaders(["  1.2.3.4\t", "5.6.7.8"])).toBe("1.2.3.4");
+  });
+
+  it("returns an empty string for an empty array", () => {
+    expect(parseIpFromHeaders([])).toBe("");
   });
 });
 
@@ -120,5 +132,32 @@ describe("getIP", () => {
       const req = buildNextApiRequest({ "x-forwarded-for": ["5.5.5.5", "6.6.6.6"] });
       expect(getIP(req)).toBe("5.5.5.5");
     });
+  });
+});
+
+describe("trusted reverse proxy", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  it("ignores conflicting proxy headers", () => {
+    vi.stubEnv("TRUSTED_PROXY_HEADER", "X-Real-IP");
+    expect(getIP(buildRequest({ "cf-connecting-ip": "203.0.113.9", "x-real-ip": "2001:db8::1" }))).toBe(
+      "2001:db8::1"
+    );
+  });
+  it("rejects missing or malformed proxy addresses rather than using another header", () => {
+    vi.stubEnv("TRUSTED_PROXY_HEADER", "x-real-ip");
+    expect(() => getIP(buildRequest({ "x-forwarded-for": "192.0.2.1", "x-real-ip": "bad" }))).toThrow(
+      "Trusted gateway"
+    );
+  });
+  it("refuses unsupported configuration", () => {
+    vi.stubEnv("TRUSTED_PROXY_HEADER", "cookie");
+    expect(() => getIP(buildRequest({}))).toThrow("Invalid TRUSTED_PROXY_HEADER");
+  });
+  it("parses comma-separated entries in repeated forwarded headers", () => {
+    expect(getIP(buildNextApiRequest({ "x-forwarded-for": [" 203.0.113.5, 192.0.2.3", "192.0.2.8"] }))).toBe(
+      "203.0.113.5"
+    );
   });
 });

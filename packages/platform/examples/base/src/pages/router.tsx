@@ -1,14 +1,12 @@
 import { Navbar } from "@/components/Navbar";
-import { Inter } from "next/font/google";
-
-const inter = Inter({ subsets: ["latin"] });
+import { inter } from "@/lib/fonts";
 
 export default function Router(props: { calUsername: string; calEmail: string }) {
   return (
-    <main className={`flex ${inter.className} text-default dark flex flex-col`}>
+    <main className={`flex ${inter.className} dark flex flex-col text-default`}>
       <Navbar username={props.calUsername} />
       <div>
-        <h1 className="mx-8 my-4 text-2xl font-bold">This is the router atom</h1>
+        <h1 className="mx-8 my-4 font-bold text-2xl">This is the router atom</h1>
       </div>
     </main>
   );

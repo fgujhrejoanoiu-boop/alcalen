@@ -1,7 +1,5 @@
-// prisma client of example app
-//  using local prisma db, not related to the cal.com monorepo prisma client
-// eslint-disable-next-line
-import { PrismaClient } from "@prisma/client";
+import process from "node:process";
+import { PrismaClient } from "../../prisma/generated/client";
 
 const prismaClientSingleton = () => {
   return new PrismaClient();
@@ -9,11 +7,11 @@ const prismaClientSingleton = () => {
 
 declare global {
   // eslint-disable-next-line no-var
-  var prisma: undefined | ReturnType<typeof prismaClientSingleton>;
+  var platformDemoPrisma: undefined | ReturnType<typeof prismaClientSingleton>;
 }
 
-const prisma = global.prisma ?? prismaClientSingleton();
+const prisma = globalThis.platformDemoPrisma ?? prismaClientSingleton();
+
+if (process.env.NODE_ENV !== "production") globalThis.platformDemoPrisma = prisma;
 
 export default prisma;
-
-if (process.env.NODE_ENV !== "production") globalThis.prisma = prisma;

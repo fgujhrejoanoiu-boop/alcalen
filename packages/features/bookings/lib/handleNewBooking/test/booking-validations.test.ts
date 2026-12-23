@@ -3,26 +3,22 @@
  * These specifications verify the business rules and validation behavior for booking creation
  */
 import prismaMock from "@calcom/testing/lib/__mocks__/prisma";
-
 import {
   createBookingScenario,
-  TestData,
-  getOrganizer,
   getBooker,
-  getScenarioData,
   getGoogleCalendarCredential,
-  mockCalendarToHaveNoBusySlots,
   getMockBookingAttendee,
+  getOrganizer,
+  getScenarioData,
+  mockCalendarToHaveNoBusySlots,
+  TestData,
 } from "@calcom/testing/lib/bookingScenario/bookingScenario";
+import process from "node:process";
+import { BookingStatus } from "@calcom/prisma/enums";
 import { getMockRequestDataForBooking } from "@calcom/testing/lib/bookingScenario/getMockRequestDataForBooking";
 import { setupAndTeardown } from "@calcom/testing/lib/bookingScenario/setupAndTeardown";
-
-import { afterEach, beforeEach, vi } from "vitest";
-import { describe, expect } from "vitest";
-
-import { BookingStatus } from "@calcom/prisma/enums";
 import { test } from "@calcom/testing/lib/fixtures/fixtures";
-
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { getNewBookingHandler } from "./getNewBookingHandler";
 
 vi.mock("@calcom/features/auth/lib/verifyCodeUnAuthenticated", () => ({
@@ -89,7 +85,7 @@ describe("Booking Validation Specifications", () => {
         emailVerified: new Date(),
       });
 
-      addToBlacklistedEmails(["organizer@example.com", "spam@test.com"]);
+      addToBlacklistedEmails(["spam@test.com", " Organizer+fixture@Example.COM "]);
 
       await createBookingScenario(
         getScenarioData({
@@ -147,7 +143,7 @@ describe("Booking Validation Specifications", () => {
       );
     });
 
-    test("prevents booking when blacklisted email is not verified in the system", async () => {
+    test("prevents booking when a normalized blacklisted email is not verified in the system", async () => {
       const handleNewBooking = getNewBookingHandler();
       const blockedEmail = "blocked@example.com";
 
@@ -167,7 +163,7 @@ describe("Booking Validation Specifications", () => {
       });
 
       // Mock environment variable for blacklisted emails
-      addToBlacklistedEmails(["blocked@example.com"]);
+      addToBlacklistedEmails(["other@example.com", " Blocked+fixture@Example.COM "]);
 
       await createBookingScenario(
         getScenarioData({

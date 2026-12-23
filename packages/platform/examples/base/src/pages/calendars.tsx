@@ -1,9 +1,6 @@
-import { Navbar } from "@/components/Navbar";
-import { Inter } from "next/font/google";
-
 import { CalendarSettings } from "@calcom/atoms";
-
-const inter = Inter({ subsets: ["latin"] });
+import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function Calendars(props: { calUsername: string; calEmail: string }) {
   return (

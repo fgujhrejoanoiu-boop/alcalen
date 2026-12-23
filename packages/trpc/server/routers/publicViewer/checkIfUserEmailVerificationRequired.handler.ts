@@ -1,8 +1,8 @@
 import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
 import { extractBaseEmail } from "@calcom/lib/extract-base-email";
+import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
 import logger from "@calcom/lib/logger";
 import { prisma } from "@calcom/prisma";
-
 import type { TUserEmailVerificationRequiredSchema } from "./checkIfUserEmailVerificationRequired.schema";
 
 const log = logger.getSubLogger({ prefix: ["checkIfUserEmailVerificationRequired"] });
@@ -18,18 +18,16 @@ export const checkEmailVerificationRequired = async ({
   userSessionEmail?: string;
   email: string;
 }) => {
-  const baseEmail = extractBaseEmail(email);
+  const baseEmail = extractBaseEmail(email.trim());
 
-  const blacklistedGuestEmails = process.env.BLACKLISTED_GUEST_EMAILS
-    ? process.env.BLACKLISTED_GUEST_EMAILS.split(",")
-    : [];
+  const normalizedEmail = baseEmail.toLowerCase();
+  const normalizedSessionEmail = userSessionEmail
+    ? extractBaseEmail(userSessionEmail.trim()).toLowerCase()
+    : undefined;
+  const blacklisted = getBlacklistedGuestEmails().includes(normalizedEmail);
 
-  const blacklistedEmail = blacklistedGuestEmails.find(
-    (guestEmail: string) => guestEmail.toLowerCase() === baseEmail.toLowerCase()
-  );
-
-  if (!!blacklistedEmail && blacklistedEmail !== userSessionEmail) {
-    log.warn(`blacklistedEmail: ${blacklistedEmail}`);
+  if (blacklisted && normalizedEmail !== normalizedSessionEmail) {
+    log.warn("Guest policy requires verification");
     return true;
   }
 
@@ -37,8 +35,8 @@ export const checkEmailVerificationRequired = async ({
   const users = await userRepo.findManyByEmailsWithEmailVerificationSettings({ emails: [baseEmail] });
   const user = users[0];
 
-  if (user?.requiresBookerEmailVerification && baseEmail.toLowerCase() !== userSessionEmail?.toLowerCase()) {
-    log.warn(`user email requiring verification: ${baseEmail}`);
+  if (user?.requiresBookerEmailVerification && normalizedEmail !== normalizedSessionEmail) {
+    log.warn("Account policy requires verification");
     return true;
   }
 

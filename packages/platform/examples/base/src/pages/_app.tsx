@@ -1,16 +1,15 @@
 // pages/_app.tsx
-import type { Data } from "@/pages/api/get-managed-users";
+import { poppins } from "@/lib/fonts";
+import type { Data } from "@/pages/api/get-users";
 import "@/styles/globals.css";
+import { BookerEmbed, CalOAuthProvider, CalProvider, Router as CalRouter } from "@calcom/atoms";
 import type { AppProps } from "next/app";
-import { Poppins } from "next/font/google";
 import { useRouter } from "next/router";
 import { useEffect, useMemo, useState } from "react";
 import Select from "react-select";
-
-import { CalProvider, CalOAuthProvider, BookerEmbed, Router as CalRouter } from "@calcom/atoms";
 import "@calcom/atoms/globals.min.css";
+import process from "node:process";
 
-const poppins = Poppins({ subsets: ["latin"], weight: ["400", "800"] });
 type TUser = Data["users"][0];
 
 function generateRandomEmail(name: string) {
@@ -33,7 +32,7 @@ export default function App({ Component, pageProps }: AppProps) {
   const [email, setUserEmail] = useState("");
   const [username, setUsername] = useState("");
   const [selectedUser, setSelectedUser] = useState<TUser | null>(null);
-  const [options, setOptions] = useState<any[]>([]);
+  const [options, setOptions] = useState<Array<TUser & { value: number | null; label: string }>>([]);
 
   const router = useRouter();
   const pathname = router.pathname;
@@ -44,7 +43,6 @@ export default function App({ Component, pageProps }: AppProps) {
     const code = router.query.code;
     return typeof code === "string" ? code : null;
   }, [router.query.code]);
-
 
   useEffect(() => {
     fetch("/api/get-users", { method: "get" }).then(async (res) => {
@@ -122,8 +120,8 @@ export default function App({ Component, pageProps }: AppProps) {
     <div className={`${poppins.className} text-black`}>
       {options.length > 0 && (
         <Select
-          defaultValue={options.find((opt: TUser | null) => opt?.email?.includes("lauris"))}
-          onChange={(opt: TUser | null) => setSelectedUser(opt)}
+          value={options.find((opt) => opt.email === selectedUser?.email) ?? null}
+          onChange={(opt) => setSelectedUser(opt)}
           options={options}
         />
       )}
@@ -131,12 +129,11 @@ export default function App({ Component, pageProps }: AppProps) {
       {oAuth2Mode ? (
         <CalOAuthProvider
           accessToken={accessToken}
-          clientId={process.env.NEXT_PUBLIC_OAUTH2_CLIENT_ID}
+          clientId={process.env.NEXT_PUBLIC_OAUTH2_CLIENT_ID ?? ""}
           options={{
             apiUrl: process.env.NEXT_PUBLIC_CALCOM_API_URL ?? "",
             refreshUrl: "/api/refresh",
-          }}
-        >
+          }}>
           {email ? (
             <Component {...pageProps} calUsername={username} calEmail={email} />
           ) : (
@@ -152,8 +149,7 @@ export default function App({ Component, pageProps }: AppProps) {
           options={{
             apiUrl: process.env.NEXT_PUBLIC_CALCOM_API_URL ?? "",
             refreshUrl: "/api/refresh",
-          }}
-        >
+          }}>
           {email ? (
             <Component {...pageProps} calUsername={username} calEmail={email} />
           ) : (
@@ -197,9 +193,10 @@ export default function App({ Component, pageProps }: AppProps) {
             onDisplayBookerEmbed={() => {
               console.log("render booker embed");
             }}
-            bannerUrl="https://i0.wp.com/mahala.co.uk/wp-content/uploads/2014/12/img_banner-thin_mountains.jpg?fit=800%2C258&ssl=1"
-            bookerCustomClassNames={{
-              bookerWrapper: "dark",
+            bookerProps={{
+              bannerUrl:
+                "https://i0.wp.com/mahala.co.uk/wp-content/uploads/2014/12/img_banner-thin_mountains.jpg?fit=800%2C258&ssl=1",
+              customClassNames: { bookerWrapper: "dark" },
             }}
           />
         </div>

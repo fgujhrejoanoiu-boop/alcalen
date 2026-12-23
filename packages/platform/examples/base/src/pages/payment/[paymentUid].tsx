@@ -1,11 +1,7 @@
-import { Navbar } from "@/components/Navbar";
-import { Inter } from "next/font/google";
-import { usePathname } from "next/navigation";
-import { useRouter } from "next/navigation";
-
 import { PaymentForm } from "@calcom/atoms";
-
-const inter = Inter({ subsets: ["latin"] });
+import { usePathname, useRouter } from "next/navigation";
+import { Navbar } from "@/components/Navbar";
+import { inter } from "@/lib/fonts";
 
 export default function Payment(props: { calUsername: string; calEmail: string }) {
   const pathname = usePathname();
